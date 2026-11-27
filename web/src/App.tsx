@@ -3,7 +3,7 @@
  * hash-routed views + status bar, connection banner, bootstrap gate, toasts and
  * a ⌘K command palette. Work is the single primary surface (chat is folded in).
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { LoaderCircle } from 'lucide-react';
 import type { Session } from '@axis/protocol';
@@ -27,15 +27,17 @@ import { useAppearance } from './hooks/useTheme';
 import { useWorkspaces } from './hooks/useWorkspaces';
 import { fadeIn, motionProps, transitionFast } from './lib/motion';
 import { socket } from './lib/socket';
-import { AgentsView } from './views/agents/AgentsView';
-import { SettingsView } from './views/settings/SettingsView';
-import { SkillsView } from './views/skills/SkillsView';
 import type { WorkSelection } from './views/work/useWorkData';
 import { WorkView } from './views/work/WorkView';
 import './styles/app.css';
 import './styles/chat.css';
 
 const SIDEBAR_COLLAPSED_KEY = 'axis.sidebar.collapsed.v1';
+const SettingsView = lazy(() => import('./views/settings/SettingsView').then(module => ({ default: module.SettingsView })));
+const SkillsView = lazy(() => import('./views/skills/SkillsView').then(module => ({ default: module.SkillsView })));
+const AgentsView = import.meta.env.MODE === 'test'
+  ? lazy(() => import('./views/agents/AgentsView').then(module => ({ default: module.AgentsView })))
+  : null;
 
 function readCollapsed(): boolean {
   try { return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'; } catch { return false; }
@@ -262,11 +264,13 @@ function Shell() {
                 drafts={drafts}
               />
             )}
-            {route === 'skills' && <SkillsView workspaces={workspaces} />}
-            {import.meta.env.MODE === 'test' && route === 'agents' && <AgentsView />}
-            {route === 'settings' && (
-              <SettingsView profiles={profiles} section={section} onNavigateSection={(id) => navigate('settings', id)} />
-            )}
+            <Suspense fallback={<div className="empty-card" role="status">正在加载页面…</div>}>
+              {route === 'skills' && <SkillsView workspaces={workspaces} />}
+              {route === 'agents' && AgentsView && <AgentsView />}
+              {route === 'settings' && (
+                <SettingsView profiles={profiles} section={section} onNavigateSection={(id) => navigate('settings', id)} />
+              )}
+            </Suspense>
           </motion.div>
         </main>
         <StatusBar workspaceId={contextWorkspaceId} session={threadSession} status={status} />

@@ -11,12 +11,13 @@ import { springSnappy } from '../../lib/motion';
 import type { FileSelection } from '../../lib/filePreview';
 import { ActivityTab } from './ActivityTab';
 import { DiffTab } from './DiffTab';
-import { EvidenceDrawer } from './EvidenceDrawer';
 import { FilesTab } from './FilesTab';
 import { SESSION_STATUS_META, TASK_STATUS_META } from './labels';
 import './review.css';
 
 export type WorkTab = 'activity' | 'diff' | 'files' | 'evidence' | 'terminal';
+
+const EvidenceDrawer = lazy(() => import('./EvidenceDrawer').then(module => ({ default: module.EvidenceDrawer })));
 
 // The product runs fixed checks in an isolated copy and offers no live PTY.
 // The test build retains the source UI's deterministic terminal fixture.
@@ -175,7 +176,11 @@ export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, on
         {tab === 'diff' && <DiffTab items={conv.items} workspaceId={workspaceId} sessionId={sessionId} writeAuthorized={workspace?.mode !== 'read-only' && workspaceId !== null} />}
         {tab === 'files' && <FilesTab key={workspaceId} workspaceId={workspaceId} workspacePath={workspacePath}
           sessionId={sessionId} requestedFile={requestedFile} />}
-        {tab === 'evidence' && <EvidenceDrawer workspaceId={workspaceId} sessionId={sessionId} />}
+        {tab === 'evidence' && (
+          <Suspense fallback={<div className="empty-card" role="status">正在加载证据…</div>}>
+            <EvidenceDrawer workspaceId={workspaceId} sessionId={sessionId} />
+          </Suspense>
+        )}
         {terminalMounted && FixtureTerminal && (
           <Suspense><FixtureTerminal workspaceId={workspaceId} workspacePath={workspacePath} active={tab === 'terminal'} /></Suspense>
         )}

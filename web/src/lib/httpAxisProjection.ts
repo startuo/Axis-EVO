@@ -263,7 +263,8 @@ export function skillFrom(value: unknown, workspaceId: string): Skill {
   const row = object(value);
   const source = object(row.source);
   return { id: text(row.skillId), name: text(row.name), description: text(row.description), workspaceId,
-    version: number(row.version) ?? 1, status: 'active', source: source.sourceId === 'workspace' ? 'workspace' : 'imported',
+    version: number(row.version) ?? 1, status: row.archived === true ? 'archived' : 'active',
+    source: source.sourceId === 'workspace' ? 'workspace' : 'imported',
     instructions: text(row.instructions), path: text(source.path) || undefined, cardSha256: text(row.cardSha256) || undefined,
     createdAt: text(row.createdAt), updatedAt: text(row.updatedAt),
     rollbackVersions: array(row.rollbackVersions).map(number).filter((v): v is number => v !== undefined) };

@@ -27,8 +27,8 @@ const NO_WORKSPACES: Workspace[] = [];
 
 const POLICY_OPTIONS: Array<{ value: 'off' | 'observe' | 'auto'; label: string; hint: string }> = [
   { value: 'off', label: '关闭', hint: '仅记录反馈，不生成候选' },
-  { value: 'observe', label: '观察', hint: '生成候选并 A/B，保留供检查，不自动采用' },
-  { value: 'auto', label: '自动', hint: '全部检查通过 + 有改善 + 无退步 + 评审无反对时自动采用' },
+  { value: 'observe', label: '观察', hint: '记录分诊和隔离对照，保留候选供查看' },
+  { value: 'auto', label: '自动', hint: '固定检查通过、无回退且满足动作条件后采用' },
 ];
 
 const STATUS_CHIP: Record<Skill['status'], { text: string; chip: string }> = {
@@ -130,6 +130,16 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
       reason: `用户从版本历史选择 v${target} 作为后续任务版本`,
     });
     await refresh();
+  };
+
+  const archive = async (cycleId: string) => {
+    if (!selectedWorkspace || !window.confirm('停用后，后续任务无法通过 Skill 工具使用此版本链。历史版本和回执会保留。确认停用？')) return;
+    try {
+      await request('skill.archive', { workspaceId: selectedWorkspace, cycleId, confirm: true });
+      await refresh();
+    } catch (reason) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    }
   };
 
   const changePolicy = async (next: 'off' | 'observe' | 'auto') => {
@@ -277,7 +287,8 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
                       evolutions={evolutions}
                       evidence={evidence}
                       cycles={cycles}
-                      onRollback={selectedWorkspace ? rollback : undefined}
+                      onRollback={selectedWorkspace && selected.status !== 'archived' ? rollback : undefined}
+                      onArchive={selectedWorkspace && selected.status !== 'archived' ? (cycleId) => void archive(cycleId) : undefined}
                       onFeedbackSubmitted={() => void refresh()}
                     />
                   )}

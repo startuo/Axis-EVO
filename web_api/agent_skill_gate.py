@@ -13,7 +13,7 @@ from axis_evo.hashing import canonical_json_bytes
 from .schemas import ApiError
 
 
-POLICY_ID = 'agent-skill-product-gate-v3'
+POLICY_ID = 'agent-skill-product-gate-v4'
 SUCCESS = frozenset(('COMPLETED', 'SUCCEEDED', 'FINISHED', 'SUCCESS'))
 TERMINAL = SUCCESS | frozenset(('FAILED', 'UNKNOWN', 'STOPPED', 'CANCELLED', 'INTERRUPTED',
     'BLOCKED', 'LIMIT_REACHED'))
@@ -29,6 +29,8 @@ def sim_ledger(records, terminal):
         generation if generation.get('phase') == 'generation' else {})
     benchmark = payloads.get('evolution_evaluation_intent', {})
     gate = payloads.get('evolution_gate', {})
+    triage = payloads.get('evolution_triage')
+    decision = payloads.get('evolution_decision', {})
     if gate:
         measured = {'status':'MEASURED', 'eligible':gate['eligible'], 'gateSha256':gate['manifestSha256'],
             'referenceTurnId':gate['reference']['turnId'], 'candidateTurnId':gate['candidate']['turnId'],
@@ -36,11 +38,15 @@ def sim_ledger(records, terminal):
             'regressions':gate['regressions'], 'reasons':gate['reasons'],
             'historicalCases':[{'experienceId':case['experienceId'], 'reasons':case['gate']['reasons'],
                 'checks':case['gate']['checks'], 'commandChecks':case['gate']['commandChecks']}
-                for case in gate.get('regressionCases', [])]}
+                for case in gate.get('regressionCases', [])],
+            'noSkill':gate.get('noSkill'), 'positionJudge':gate.get('positionJudge')}
     else:
         measured = {'status':terminal.get('actualValidation', 'UNCONFIRMED' if benchmark else 'NOT_RUN')
             if terminal else 'PENDING', 'reasons':terminal.get('reasons', []) if terminal else []}
-    return {'rationale':draft.get('change_summary'), 'prediction':draft.get('expected_behavior_change'),
+    return {'rationale':draft.get('change_summary') or decision.get('reason'),
+        'prediction':draft.get('expected_behavior_change') or decision.get('prediction'),
+        'triage':triage, 'action':(terminal or {}).get('action', decision.get('action')),
+        'tokenChange':decision.get('tokenChange'),
         'measuredOutcome':measured, 'modelAndBenchmark':{
             'generationModel':generation.get('provider'), 'evaluationModel':benchmark.get('evaluationModel'),
             'benchmarkRequestSha256':benchmark.get('requestSha256'),
@@ -146,8 +152,38 @@ def check_document(text, check):
     return False
 
 
+def observed_check(task, check):
+    """Three-valued check from the original execution, used for triage."""
+    if (documents := _verified_documents(task)) is None:
+        return None
+    selected = [_path_key(check['path'])] if 'path' in check else list(documents)
+    if not set(selected) <= documents.keys():
+        return None
+    return all(check_document(documents[path], check) for path in selected)
+
+
+def compare_positions(forward, reverse):
+    """Map anonymous A/B judgments back to the same ordering."""
+    first = {'A': 'REFERENCE', 'B': 'CANDIDATE', 'TIE': 'TIE'}.get(forward)
+    second = {'A': 'CANDIDATE', 'B': 'REFERENCE', 'TIE': 'TIE'}.get(reverse)
+    status = ('UNCONFIRMED' if first is None or second is None else
+              'CONSISTENT' if first == second else 'JUDGE_POSITION_INCONSISTENT')
+    return {'status':status, 'forward':first, 'reverse':second,
+            'role':'ADVISORY_ONLY'}
+
+
+def judge_artifacts(task):
+    """Only the verified delivery bytes, bounded equally for both presentations."""
+    if (documents := _verified_documents(task)) is None:
+        return None
+    return [{'content':text.encode('utf-8')[:8192].decode('utf-8', errors='ignore'),
+             'complete':len(text.encode('utf-8')) <= 8192}
+            for _, text in sorted(documents.items())[:4]]
+
+
 def assess_comparison(reference, candidate, reference_skill, candidate_skill, checks, review=None,
-                      *, output_paths=None, command_checks=None):
+                      *, output_paths=None, command_checks=None, no_skill=None,
+                      no_skill_violations=(), action='REFINE', position_judge=None):
     """Recalculate every check from independently read, hash-verified output."""
     checks = validate_checks(checks)
     reasons = []
@@ -197,10 +233,17 @@ def assess_comparison(reference, candidate, reference_skill, candidate_skill, ch
     if (any(row['comparable'] and not row['candidatePassed'] for row in results)
             or commands and not all(row['candidatePassed'] for row in commands)):
         reasons.append('CANDIDATE_CHECK_FAILED')
-    if not improvements:
+    if not improvements and action != 'PRUNE':
         reasons.append('NO_MEASURED_IMPROVEMENT')
     if review and review.get('verdict') in ('REJECT', 'UNCERTAIN'):
         reasons.append('REVIEW_CONCERNS_UNRESOLVED')
+    if position_judge:
+        if position_judge['status'] == 'JUDGE_POSITION_INCONSISTENT':
+            reasons.append('JUDGE_POSITION_INCONSISTENT')
+        elif position_judge['status'] != 'CONSISTENT':
+            reasons.append('JUDGE_POSITION_UNCONFIRMED')
+        elif position_judge['forward'] == 'REFERENCE':
+            reasons.append('REVIEW_CONCERNS_UNRESOLVED')
     manifest = {'policyId': POLICY_ID, 'reference': task_summary(reference),
         'candidate': task_summary(candidate), 'checks': results, 'commandChecks':commands,
         'regressions': regressions, 'improvements': improvements,
@@ -209,5 +252,25 @@ def assess_comparison(reference, candidate, reference_skill, candidate_skill, ch
         'outputPaths': targets, 'checkApplication': 'EXPLICIT_PATH_OR_EACH_ORIGINAL_OUTPUT_DOCUMENT' if any('path' in check for check in checks) else 'EACH_ORIGINAL_OUTPUT_DOCUMENT',
         'limitations': ['Format and literal text checks do not establish general semantic quality.',
             'Development feedback and its replay are not an independent heldout research experiment.']}
+    if position_judge is not None:
+        manifest['positionJudge'] = position_judge
+    if no_skill is not None:
+        baseline = _verified_documents(no_skill)
+        violations = list(no_skill_violations)
+        if no_skill.get('skillUses'):
+            violations.append('NO_SKILL_BINDING_MISMATCH')
+        if no_skill.get('id') in {reference.get('id'), candidate.get('id')}:
+            violations.append('NO_SKILL_TASK_NOT_DISTINCT')
+        if baseline is None or set(baseline) != set(targets):
+            violations.append('NO_SKILL_OUTPUT_UNCONFIRMED')
+        measured = [check_document((baseline or {}).get(row['path']), result['check'])
+                    for result in results for row in result['documents']]
+        commands_passed = [row.get('noSkillPassed') is True for row in commands]
+        outcomes = measured + commands_passed
+        manifest['noSkill'] = {
+            'turnId':no_skill.get('id'), 'violations':violations,
+            'passed':sum(outcomes), 'total':len(outcomes),
+            'retireRecommended':bool(outcomes and all(outcomes) and not violations),
+        }
     return {**manifest, 'eligible': not reasons,
         'manifestSha256': hashlib.sha256(canonical_json_bytes(manifest)).hexdigest()}

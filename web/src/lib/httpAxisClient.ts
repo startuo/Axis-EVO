@@ -314,6 +314,9 @@ export class HttpAxisClient implements AxisClient {
       case 'skill.rollback':
         return this.post(`${workspaceRoute(this.chooseWorkspace(params))}/evolution/rollback`,
           { skillId: params.skillId, version: params.version, reason: params.reason });
+      case 'skill.archive':
+        return this.post(`${workspaceRoute(this.chooseWorkspace(params))}/evolution/archive`,
+          { cycleId: params.cycleId, confirm: params.confirm });
       case 'skill.import': {
         const wid = this.chooseWorkspace(params);
         const row = skillFrom(await this.post(`${workspaceRoute(wid)}/skills/import`,

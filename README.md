@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0%20Preview%20(M9)-1c1b18?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0%20Preview%20(M9.5)-1c1b18?style=flat-square">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-376db0?style=flat-square">
   <img alt="Stack" src="https://img.shields.io/badge/stack-Python%203.11%2B%20%2F%20React%2019-5aa878?style=flat-square">
   <a href="https://github.com/startuo/Axis-EVO/tree/academic/thesis-freeze-2026-11-02"><img alt="Academic Freeze" src="https://img.shields.io/badge/thesis%20freeze-12c789b-7c56d4?style=flat-square"></a>
@@ -90,10 +90,11 @@ Axis-EVO/
 
 ---
 
-## 验证状态与已知边界（M9）
+## 验证状态与已知边界（M9.5）
 
 | 维度 | 当前状态 | 边界说明 |
 | --- | --- | --- |
+| M9.5 分包与 Skill 演化 | 生产入口由 749,807 B 降至 643,993 B。固定检查约束 Skill 修订和剪枝，隔离对照记录裸跑结果和评审位置交换的一致性 | 使用本地确定性模型回放。付费模型消融和实际计费用量待独立运行 |
 | 自动化回归 | TypeScript 0 错误、Vitest 20 个文件 232 项通过，生产构建通过。Python 3415 通过 / 15 跳过，含 M9 新增 20 项 | 跳过项与 M8.6 一致，涉及 Windows 符号链接权限、POSIX FIFO 和缺少私有研究语料 |
 | Windows 预览交付 | Windows 11 隔离安装路径实测 M7.1 → M8。锁定旧文件时拒绝升级，解除锁定后覆盖成功。启动返回 HTTP 200，卸载保留用户数据 | 全新裸机 Windows 10/11 环境仍待独立复验。安装包未代码签名 |
 | 真实模型代码任务（M7） | `qwen4-max` 在 `python-slugify` 分三段续跑（12 次请求，缓存命中 29.24%），产物通过独立 Docker 回归与新增 8/8 项验收 | 模型段触发授权预算门禁停止；尚未证明跨项目的稳定自主完成率 |

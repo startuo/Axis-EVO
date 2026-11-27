@@ -124,14 +124,34 @@ def evaluate_candidate(service, request):
     else:
         materials,sources,history,source=capture_inputs(service,workspace['id'],request['sourceTurnId'],check_current)
     execution=service.execution.policy(workspace['id'])
+    result = {}
+    arms = [('REFERENCE', request['referenceSkill'], 'referenceTurnId'),
+            ('CANDIDATE', request['candidateSkill'], 'candidateTurnId')]
+    excluded = []
+    if request.get('includeNoSkill'):
+        # Prior conversations may already contain instructions from use_skill.
+        # Retain those inputs for the original comparison and omit the third arm.
+        if history:
+            result['noSkillUnavailable'] = 'HISTORY_MAY_CONTAIN_SKILL'
+        else:
+            embedded = {skill['instructions'].encode('utf-8') for _, skill, _ in arms}
+            skill_inputs = [row for row in materials
+                            if Path(row['path']).name.casefold() == 'skill.md' or row['data'] in embedded]
+            protected = {_file_key('workspace', path) for path in execution.get('protectedPaths', [])}
+            if any(_file_key(row['sourceId'],row['path']) in protected for row in skill_inputs):
+                result['noSkillUnavailable'] = 'SKILL_INPUT_IS_PROTECTED'
+            else:
+                excluded = skill_inputs
+                materials = [row for row in materials if row not in excluded]
+                arms.append(('NO_SKILL', None, 'noSkillTurnId'))
     snapshot_manifest=[{k:v for k,v in m.items() if k!='data'} for m in materials]
     service.store.append('evaluation_snapshot',{'cycleId':request['cycleId'],'inputs':snapshot_manifest,
         'harnessSha256':harness_identity(),
         'manifestSha256':digest(snapshot_manifest),'contextSha256':digest(history),
+        'excludedSkillInputs':[{k:row[k] for k in ('sourceId','path','sha256')} for row in excluded],
         'scope':'ISOLATED_DEVELOPMENT_REPLAY'},workspace['id'],request['cycleId'])
-    result={}
     cache_key=fingerprint(service,request,materials,sources,history,execution,workspace)
-    for role,skill,key in (('REFERENCE',request['referenceSkill'],'referenceTurnId'),('CANDIDATE',request['candidateSkill'],'candidateTurnId')):
+    for role,skill,key in arms:
         check_current()
         if role=='REFERENCE':
             cached=lookup(service,workspace['id'],cache_key)

@@ -40,11 +40,21 @@ export interface ProductEvolutionCycle {
   facts: Array<{ kind: string; payload: Record<string, unknown> }>;
   result?: { candidate?: { skillId?: string; version?: number }; reasons?: string[] } | null;
   simLedger: {
+    action?: string | null;
+    triage?: {
+      category: string; reason: string; corroborationCount: number;
+      conflictingRules: Array<{ rule: string; path?: string }>;
+    } | null;
+    tokenChange?: { beforeTokens: number; afterTokens: number; method: string } | null;
     rationale: string | null;
     prediction: string | null;
     measuredOutcome: {
       status: string; eligible?: boolean; gateSha256?: string;
       checks?: FixedCheckResult[]; commandChecks?: FixedCheckResult[]; reasons?: string[];
+      noSkill?: {
+        passed?: number; total?: number; status?: string; violations: string[]; retireRecommended: boolean;
+      } | null;
+      positionJudge?: { status: string; availability?: string; forward: string | null; reverse: string | null } | null;
       historicalCases?: Array<{ experienceId: string; reasons: string[]; checks: FixedCheckResult[]; commandChecks: FixedCheckResult[] }>;
     };
     modelAndBenchmark: {

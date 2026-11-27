@@ -388,7 +388,7 @@ class AgentProvider:
         self.adapter_name = identity.adapter_name
         self.model_id = identity.model_id
 
-    def complete(self, messages: list, tools: list, *, cache_key=None) -> dict:
+    def complete(self, messages: list, tools: list, *, cache_key=None, temperature=None) -> dict:
         names = _tool_names(tools)
         adapter = self.providers.adapter(self.profile, self.attempt_id)
         if type(adapter) is not _RestrictedAdapter:
@@ -404,10 +404,14 @@ class AgentProvider:
                         else self.profile.get('promptCache', 'auto'))
         def build_wire(image_sources=()):
             if anthropic:
-                return _anthropic_wire(self.model_id, history, tools, max_tokens, effort, hostname,
+                wire = _anthropic_wire(self.model_id, history, tools, max_tokens, effort, hostname,
                     image_sources, prompt_cache=prompt_cache)
-            return _openai_wire(self.model_id, history, tools, max_tokens, effort, hostname,
-                image_sources=image_sources, prompt_cache=prompt_cache, cache_key=cache_key)
+            else:
+                wire = _openai_wire(self.model_id, history, tools, max_tokens, effort, hostname,
+                    image_sources=image_sources, prompt_cache=prompt_cache, cache_key=cache_key)
+            if temperature is not None:
+                wire['temperature'] = temperature
+            return wire
 
         raw = canonical_json_bytes(build_wire())
         if len(raw) > MAX_REQUEST_BYTES:

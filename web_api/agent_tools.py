@@ -21,6 +21,7 @@ from .agent_documents import read_document
 from .agent_document_writer import write_document
 from .agent_workspace import DOCUMENT_SUFFIXES, TEXT_SUFFIXES
 from .agent_execution import validate_argv, encode_stdin
+from .agent_skill_gate import _path_key
 from .agent_fileops import MUTATIONS, TEXT_EDITS, directory_path, paths as mutation_paths, execute as file_operation
 from .agent_git import observe as git_observe
 from .schemas import ApiError, no_redirected_parents
@@ -371,8 +372,9 @@ class AgentTools:
     def find_skills(self, wid, query):
         terms=query.casefold().split()
         skills=self.service.evolution.list_skills(wid)
+        archived=self.service.evolution.archived_sources(wid)
         imported=[{**{k:v for k,v in s.items() if k!='instructions'},'useArguments':{'skillId':s['skillId']}}
-                  for s in skills]
+                  for s in skills if not s.get('archived')]
         found=[]
         workspace=self.workspaces.get(wid)
         sources=['workspace']+[s['id'] for s in workspace['sources'] if s['enabled'] and s['kind']=='skills']
@@ -382,6 +384,8 @@ class AgentTools:
             truncated |= listing['truncated']
             for item in listing['files']:
                 if Path(item['path']).name.casefold()!='skill.md':
+                    continue
+                if (source, _path_key(item['path'])) in archived:
                     continue
                 try:
                     material=self.workspaces.read(wid,source,item['path'],max_chars=3000)

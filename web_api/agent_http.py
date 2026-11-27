@@ -148,6 +148,8 @@ def mutate(service,tail,body):
             return user_git(service, wid, tail[3], body)
         if tail[2:]==['evolution','rollback']:
             return service.evolution.rollback(wid,body)
+        if tail[2:]==['evolution','archive']:
+            return service.evolution.archive(wid,body)
         if tail[2:]==['sources']:
             with service._lock:
                 return service.workspaces.add_source(wid,body)

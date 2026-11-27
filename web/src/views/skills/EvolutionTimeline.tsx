@@ -11,6 +11,7 @@ export interface EvolutionTimelineProps {
   evolutions: SkillEvolution[];
   evidence: Record<string, EvolutionEvidenceSummary>;
   cycles?: ProductEvolutionCycle[];
+  onArchive?: (cycleId: string) => void;
 }
 
 const STATUS_LABEL: Record<SkillEvolution['status'], { text: string; chip: string }> = {
@@ -27,10 +28,10 @@ function formatTime(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
 }
 
-export function EvolutionTimeline({ evolutions, evidence, cycles = [] }: EvolutionTimelineProps) {
+export function EvolutionTimeline({ evolutions, evidence, cycles = [], onArchive }: EvolutionTimelineProps) {
   if (cycles.length > 0) {
     return <div className="sk-timeline" data-testid="evolution-timeline">
-      {[...cycles].reverse().map(cycle => <ProductCycle key={cycle.id} cycle={cycle} />)}
+      {[...cycles].reverse().map(cycle => <ProductCycle key={cycle.id} cycle={cycle} onArchive={onArchive} />)}
     </div>;
   }
   if (evolutions.length === 0) {
@@ -117,10 +118,22 @@ const PRODUCT_OUTCOMES: Record<string, string> = {
   ADOPTED: '已采用', STOPPED: '已停止', UNKNOWN: '结果未确认',
 };
 
-function ProductCycle({ cycle }: { cycle: ProductEvolutionCycle }) {
-  const { rationale, prediction, measuredOutcome: measured, modelAndBenchmark: models } = cycle.simLedger;
+const TRIAGE_LABEL: Record<string, string> = {
+  SYSTEMIC_GAP: '系统性契约缺口', ONE_OFF_CONTEXT: '单次任务上下文',
+  STYLE_PREFERENCE: '主观风格偏好', INVARIANT_CONFLICT: '与固定约束冲突',
+};
+
+const JUDGE_LABEL: Record<string, string> = {
+  CONSISTENT: '两次结论一致', JUDGE_POSITION_INCONSISTENT: '位置交换结论冲突',
+  UNCONFIRMED: '结论未确认', NOT_CONFIGURED: '未配置评审模型',
+};
+
+function ProductCycle({ cycle, onArchive }: { cycle: ProductEvolutionCycle; onArchive?: (cycleId: string) => void }) {
+  const { action, triage, tokenChange, rationale, prediction, measuredOutcome: measured, modelAndBenchmark: models } = cycle.simLedger;
   const cases = measured.historicalCases ?? [];
   const checks = [...(measured.checks ?? []), ...(measured.commandChecks ?? [])];
+  const noSkill = measured.noSkill;
+  const position = measured.positionJudge;
   const verdict = (value: boolean, comparable?: boolean) => comparable === false ? '无法比较' : value ? '通过' : '未通过';
   const renderChecks = (rows: typeof checks) => rows.map((check, index) => (
     <div className="sk-check-row" key={index}>
@@ -135,14 +148,30 @@ function ProductCycle({ cycle }: { cycle: ProductEvolutionCycle }) {
       <div className="sk-cycle-card">
         <div className="sk-cycle-head">
           <span className="chip muted">{PRODUCT_OUTCOMES[cycle.status] ?? cycle.status}</span>
+          {action && <span className="chip info">{action}</span>}
           {cycle.result?.candidate?.version !== undefined && (
             <span className="chip info">候选 v{cycle.result.candidate.version}</span>
           )}
         </div>
         <dl className="sk-sim">
+          {triage && <>
+            <dt>反馈分诊</dt><dd>{TRIAGE_LABEL[triage.category] ?? triage.category}，{triage.corroborationCount} 个佐证</dd>
+            {triage.conflictingRules.length > 0 && <><dt>冲突约束</dt><dd>
+              {triage.conflictingRules.map(({ rule, path }, index) => <span key={index}>{rule}{path && ` / ${path}`}</span>)}
+            </dd></>}
+          </>}
+          {tokenChange && <><dt>指令 Token（本地估计）</dt><dd>{tokenChange.beforeTokens} → {tokenChange.afterTokens} tok</dd></>}
           <dt>编辑理由</dt><dd>{rationale ?? '尚无修订理由'}</dd>
           <dt>测试前预测</dt><dd>{prediction ?? '尚无预测'}</dd>
           <dt>实测结果</dt><dd>{PRODUCT_OUTCOMES[measured.status] ?? measured.status}</dd>
+          {noSkill && <>
+            <dt>No-Skill</dt><dd>{noSkill.status === 'NOT_RUN' ? '未执行' : `${noSkill.passed}/${noSkill.total} 项固定检查通过`}
+              {noSkill.violations.map((reason, index) => <span key={index}>{reason}</span>)}
+            </dd>
+          </>}
+          {position && <><dt>位置交换盲评</dt><dd>
+            {JUDGE_LABEL[position.availability ?? position.status] ?? JUDGE_LABEL[position.status]}
+          </dd></>}
           <dt>模型与基准</dt>
           <dd>
             {models.generationModel && <span>生成模型 {models.generationModel.modelId}</span>}
@@ -154,6 +183,9 @@ function ProductCycle({ cycle }: { cycle: ProductEvolutionCycle }) {
         {checks.length > 0 && <section className="sk-cycle-checks" aria-label="固定检查 A/B">{renderChecks(checks)}</section>}
         {measured.reasons && measured.reasons.length > 0 && (
           <ul className="sk-cycle-reasons">{measured.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>
+        )}
+        {action === 'RETIRE' && noSkill?.retireRecommended && onArchive && (
+          <button type="button" className="button" onClick={() => onArchive(cycle.id)}>确认停用 Skill</button>
         )}
         {cases.map(example => (
           <details className="sk-cycle-checks" key={example.experienceId}>

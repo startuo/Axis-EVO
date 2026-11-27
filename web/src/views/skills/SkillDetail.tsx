@@ -16,6 +16,7 @@ export interface SkillDetailProps {
   evidence: Record<string, EvolutionEvidenceSummary>;
   cycles?: ProductEvolutionCycle[];
   onRollback?: (version: number) => Promise<void>;
+  onArchive?: (cycleId: string) => void;
   onFeedbackSubmitted?: (evolutionId: string) => void;
 }
 
@@ -40,7 +41,7 @@ const VERSION_STATUS: Record<SkillVersionInfo['status'], { text: string; chip: s
   rejected: { text: '已拒绝', chip: 'danger' },
 };
 
-export function SkillDetail({ skill, versions, evolutions, evidence, cycles = [], onRollback, onFeedbackSubmitted }: SkillDetailProps) {
+export function SkillDetail({ skill, versions, evolutions, evidence, cycles = [], onRollback, onArchive, onFeedbackSubmitted }: SkillDetailProps) {
   const [openVersion, setOpenVersion] = useState<number | null>(null);
   const [rollbackBusy, setRollbackBusy] = useState<number | null>(null);
   const [rollbackNotice, setRollbackNotice] = useState<{ message: string; error?: boolean } | null>(null);
@@ -132,7 +133,7 @@ export function SkillDetail({ skill, versions, evolutions, evidence, cycles = []
 
       <div className="sk-section">
         <div className="sk-section-title">进化时间线</div>
-        <EvolutionTimeline evolutions={skillEvolutions} evidence={evidence} cycles={relatedCycles} />
+        <EvolutionTimeline evolutions={skillEvolutions} evidence={evidence} cycles={relatedCycles} onArchive={onArchive} />
       </div>
 
       <FeedbackForm skill={skill} onSubmitted={onFeedbackSubmitted} />
