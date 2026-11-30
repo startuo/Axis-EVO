@@ -131,12 +131,19 @@ def evaluate_candidate(service, request):
     if request.get('includeNoSkill'):
         # Prior conversations may already contain instructions from use_skill.
         # Retain those inputs for the original comparison and omit the third arm.
+        instructions = {' '.join(skill['instructions'].split()).casefold() for _, skill, _ in arms}
+        def contains_skill(text):
+            content = ' '.join(text.split()).casefold()
+            return any(instruction and instruction in content for instruction in instructions)
+
         if history:
             result['noSkillUnavailable'] = 'HISTORY_MAY_CONTAIN_SKILL'
+        elif contains_skill(request['prompt']):
+            result['noSkillUnavailable'] = 'PROMPT_CONTAINS_SKILL'
         else:
-            embedded = {skill['instructions'].encode('utf-8') for _, skill, _ in arms}
             skill_inputs = [row for row in materials
-                            if Path(row['path']).name.casefold() == 'skill.md' or row['data'] in embedded]
+                            if Path(row['path']).name.casefold() == 'skill.md'
+                            or contains_skill(row['data'].decode('utf-8'))]
             protected = {_file_key('workspace', path) for path in execution.get('protectedPaths', [])}
             if any(_file_key(row['sourceId'],row['path']) in protected for row in skill_inputs):
                 result['noSkillUnavailable'] = 'SKILL_INPUT_IS_PROTECTED'

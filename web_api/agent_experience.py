@@ -129,7 +129,7 @@ def select_cases(store, workspace_id, skill_id, feedback_id, execution_checks):
     cases=[]
     seen=set()
     current=store.get(feedback_id,'agent_feedback')
-    for case in reversed(store.records('task_experience',workspace_id=workspace_id,limit=200)):
+    for case in reversed(list(store.iter_records('task_experience',workspace_id=workspace_id))):
         if case['parentId']==feedback_id:
             continue
         feedback=store.get(case['parentId'],'agent_feedback')
