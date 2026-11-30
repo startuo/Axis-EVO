@@ -125,7 +125,7 @@ def cost(task):
 
 
 def select_cases(store, workspace_id, skill_id, feedback_id, execution_checks):
-    """At most one distinct counterexample and one distinct success, then fill."""
+    """All distinct fixed cases, with a counterexample and success first."""
     cases=[]
     seen=set()
     current=store.get(feedback_id,'agent_feedback')
@@ -151,6 +151,5 @@ def select_cases(store, workspace_id, skill_id, feedback_id, execution_checks):
         found=next((case for label,case in cases if label==category),None)
         if found: selected.append(found)
     for _,case in cases:
-        if len(selected)>=2: break
         if case not in selected: selected.append(case)
-    return selected[:2]
+    return selected

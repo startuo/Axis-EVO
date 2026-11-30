@@ -329,6 +329,9 @@ class AgentEvolution:
                     or self._authority_snapshot(workspace_id) !=
                     self._owned(cycle_id, workspace_id, 'evolution_cycle')['payload']['authority']):
                 raise ApiError('AGENT_ARCHIVE_STALE', '当前 Skill 或验证授权已改变，请重新评估。', 409)
+            if [case['id'] for case in self._fixed_cases(workspace_id, base['skillId'], cycle['feedbackId'])] != (
+                    result['gate']['regressionSelection']['selectedCaseIds']):
+                raise ApiError('AGENT_ARCHIVE_STALE', '已留存的固定案例发生变化，请重新评估。', 409)
             return self._append('skill_archive', {**base, **current['source'],
                 'gateSha256':result['gate']['manifestSha256'], 'scope':'FUTURE_SKILL_USE',
                 'authority':'EXPLICIT_USER_ACTION'}, workspace_id, cycle_id, record_id=archive_id)
@@ -422,17 +425,14 @@ class AgentEvolution:
         diagnosis=diagnose(task,payload)
         self._append('feedback_diagnosis',diagnosis,workspace_id,feedback['id'])
         if scope=='REUSABLE_PREFERENCE' and selected and task['status'] in SUCCESS and not _tool_failures(task) and self.experience_capture:
-            try:
-                self.experience_capture(workspace_id,feedback)
-            except Exception as error:
-                self._append('experience_unavailable',{'code':error.code if isinstance(error,ApiError) else 'EXPERIENCE_UNCONFIRMED'},workspace_id,feedback['id'])
+            with self._lock:
+                try:
+                    self.experience_capture(workspace_id,feedback)
+                except Exception as error:
+                    self._append('experience_unavailable',{'code':error.code if isinstance(error,ApiError) else 'EXPERIENCE_UNCONFIRMED'},workspace_id,feedback['id'])
         if scope == 'REUSABLE_PREFERENCE' and self.get_policy(workspace_id)['mode'] != 'OFF':
-            prune = False
-            if body['evaluation'] == 'MET_EXPECTATIONS' and checks and task['status'] in SUCCESS:
-                matched = [use for use in task['skillUses']
-                           if use['skillId'] == selected and isinstance(use.get('instructions'), str)]
-                prune = len(matched) == 1 and prune_workflow(matched[0]['instructions']) != matched[0]['instructions']
-            if body['evaluation'] == 'NEEDS_IMPROVEMENT' or prune:
+            if (body['evaluation'] == 'NEEDS_IMPROVEMENT'
+                    or body['evaluation'] == 'MET_EXPECTATIONS' and selected and checks and task['status'] in SUCCESS):
                 self.start_cycle(workspace_id, feedback['id'])
         return feedback
 
@@ -457,7 +457,7 @@ class AgentEvolution:
                 self._append('evolution_cycle', {'feedbackId': feedback_id,
                     'feedbackSha256': digest(feedback['payload']), 'policy': policy,
                     'authority': self._authority_snapshot(workspace_id),
-                    'maximumModelRequests':64,'maximumSeconds':900,'maximumHistoricalCases':2,
+                    'maximumModelRequests':64,'maximumSeconds':900,
                     'dataRole': 'PRODUCT_DEVELOPMENT', 'legacyResearchGate': 'NOT_INVOKED'},
                     workspace_id, feedback_id, record_id=cycle_id)
                 self._active.add(cycle_id)
@@ -595,12 +595,14 @@ class AgentEvolution:
             raise ApiError('AGENT_EVOLUTION_REVISION', '候选超出了已证实的最小指令变更。', 409)
         return draft
 
-    def _position_review(self, workspace_id, cycle_id, source_id, tasks, checks, policy):
+    def _position_review(self, workspace_id, cycle_id, source_id, tasks, checks, commands, policy):
         if policy['reviewerProfileId'] is None:
             return {**compare_positions(None, None), 'availability':'NOT_CONFIGURED'}
         left, right = [judge_artifacts(task) for task in tasks[:2]]
         if left is None or right is None:
             return {**compare_positions(None, None), 'availability':'OUTPUT_UNCONFIRMED'}
+        left = {'artifacts':left, 'fixedChecks':[{ 'name':row['name'], 'passed':row['referencePassed']} for row in commands]}
+        right = {'artifacts':right, 'fixedChecks':[{ 'name':row['name'], 'passed':row['candidatePassed']} for row in commands]}
         reviewer = self.providers.get(policy['reviewerProfileId'], policy['reviewerProfileRevision'])
         choices = []
         for orientation, a, b in (('ab', left, right), ('ba', right, left)):
@@ -631,6 +633,11 @@ class AgentEvolution:
                     and payload['executionEvidence']['skillUses'] == [skill_binding]):
                 previous.append((row, original))
         return triage_feedback(feedback, source, previous, execution.get('protectedPaths', []))
+
+    def _fixed_cases(self, workspace_id, skill_id, feedback_id):
+        rows = self.store.records('execution_policy',workspace_id=workspace_id,limit=1)
+        commands = bool(rows and rows[0]['payload']['enabled'] and rows[0]['payload']['checks'])
+        return select_cases(self.store,workspace_id,skill_id,feedback_id,commands)
 
     def _run_cycle(self, workspace_id, cycle_id):
         try:
@@ -687,6 +694,12 @@ class AgentEvolution:
                     and triage['category'] == 'SYSTEMIC_GAP'):
                 action = 'REFINE'
                 decision = {'reason':triage['reason'], 'prediction':'The repeated fixed check passes.'}
+            elif (feedback['payload']['evaluation'] == 'MET_EXPECTATIONS'
+                    and triage['category'] != 'INVARIANT_CONFLICT'
+                    and (feedback['payload']['checks'] or execution_checks)):
+                action = 'RETIRE'
+                decision = {'reason':'MEASURE_CURRENT_SKILL_NECESSITY',
+                            'prediction':'No-Skill passes every retained fixed check.'}
             else:
                 self._append('evolution_decision', {'action':'REJECT', 'reason':triage['reason'],
                     'prediction':'Existing instruction bytes are retained.'}, workspace_id, cycle_id)
@@ -704,7 +717,7 @@ class AgentEvolution:
             if unavailable:
                 self._finish(workspace_id,cycle_id,'STOPPED',[unavailable[0]['payload']['code']],actualValidation='NOT_RUN')
                 return
-            selected_cases=select_cases(self.store,workspace_id,skill_id,feedback['id'],execution_checks)
+            selected_cases = self._fixed_cases(workspace_id, skill_id, feedback['id'])
             judge_requests = 2 if policy['reviewerProfileId'] is not None else 0
             estimated = int(action == 'REFINE') + judge_requests + 3*max(2,cost(source)['modelRequests'])
             estimated += sum(judge_requests + 3*max(2,cost(self._task(workspace_id,
@@ -728,34 +741,22 @@ class AgentEvolution:
                     (estimated_tokens is None or estimated_tokens>available_tokens)):
                 self._finish(workspace_id,cycle_id,'STOPPED',['EVALUATION_COST_PREFLIGHT'],actualValidation='NOT_RUN')
                 return
+            candidate_dto, receipt = reference, None
             if action == 'REFINE':
                 profile = self.providers.get(policy['revisionProfileId'], policy['revisionProfileRevision'])
                 draft = self._generate(workspace_id, cycle_id, feedback, source, card, profile, triage)
-            else:
+            elif action == 'PRUNE':
                 draft = {'name':card.name, 'description':card.description, 'instructions':pruned,
                     'allowed_tools':[], 'change_summary':decision['reason'],
                     'expected_behavior_change':decision['prediction'], 'reason_codes':[decision['reason']],
                     'supporting_evidence_ids':[feedback['id'], source['id']], 'declared_risks':[]}
-            self._policy_current(workspace_id, policy)
-            self._append('skill_candidate_intent', {'referenceSkill': reference,
-                'draft': draft, 'draftSha256': digest(draft)}, workspace_id, cycle_id,
-                record_id=cycle_id + '-candidate-intent')
-            with self._lock, self._core() as connection:
-                candidate = SkillManager(connection).create_version(skill_id,
-                    **{key: draft[key] for key in ('name', 'description', 'instructions', 'allowed_tools')},
-                    source=SkillSource('DERIVED', card.ref))
-                SkillManager(connection).promote(skill_id, candidate.skill_version, 'SHADOW')
-            receipt = self._append('skill_candidate', {'skillId': skill_id,
-                'version': candidate.skill_version, 'cardSha256': digest(candidate.to_dict()),
-                'source': reference['source'], 'referenceVersion': version, 'draftSha256': digest(draft),
-                'policyId': policy['id'], 'permissionsGranted': False}, workspace_id,
-                cycle_id, record_id=cycle_id + '-candidate')
-            candidate_dto = self._card(workspace_id, skill_id, candidate.skill_version)[0]
+            if action != 'RETIRE':
+                candidate_dto, receipt = self._create_candidate(workspace_id,cycle_id,reference,card,draft,policy)
             self._policy_current(workspace_id, policy)
             if (not feedback['payload']['checks'] and not execution_checks) or self.evaluation_runner is None:
                 reasons = ['NO_EXPLICIT_USER_CHECKS'] if not feedback['payload']['checks'] else ['EXECUTION_EVALUATOR_UNAVAILABLE']
-                self._finish(workspace_id, cycle_id, 'OBSERVING', reasons, candidate=receipt['payload'],
-                    actualValidation='NOT_RUN')
+                self._finish(workspace_id, cycle_id, 'OBSERVING', reasons, candidate=receipt,
+                             actualValidation='NOT_RUN')
                 return
             self._policy_current(workspace_id, policy)
             request = {'workspaceId': workspace_id, 'cycleId': cycle_id,
@@ -776,8 +777,7 @@ class AgentEvolution:
             self.assert_cycle_current(workspace_id, cycle_id)
             gate = self._evaluate_result(workspace_id, cycle_id, source, reference, candidate_dto,
                 feedback['payload']['checks'], policy, action, evaluation)
-            # Retain up to two previous fixed cases for this Skill. A missing or
-            # changed case is not silently counted as a pass.
+            # A missing or changed retained case never counts as a pass.
             regressions=[]
             retire = gate['noSkill']['retireRecommended']
             for case in selected_cases if gate['eligible'] or retire else []:
@@ -794,12 +794,13 @@ class AgentEvolution:
                 retire = retire and regression['noSkill']['retireRecommended']
                 if any(reason!='NO_MEASURED_IMPROVEMENT' for reason in regression['reasons']):
                     gate['reasons'].append('HISTORICAL_REGRESSION_OR_UNCONFIRMED')
-                if len(regressions)>=2:
-                    break
             gate['regressionCases']=regressions
-            gate['regressionSelection']={'maximumCases':2,'mode':'DEDUPLICATED_COUNTEREXAMPLE_AND_SUCCESS',
-                'selectedCaseIds':[c['id'] for c in selected_cases],'historyExhaustive':False,
+            gate['regressionSelection']={'mode':'ALL_DISTINCT_RETAINED_FIXED_CASES',
+                'selectedCaseIds':[c['id'] for c in selected_cases],
+                'historyExhaustive':len(regressions) == len(selected_cases),
                 'skippedAfterPrimaryFailure':bool(selected_cases and not regressions)}
+            if len(regressions) != len(selected_cases) and not gate['reasons']:
+                gate['reasons'].append('FIXED_CASES_UNCONFIRMED')
             gate['eligible']=not gate['reasons']
             gate['noSkill']['retireRecommended'] = retire and len(regressions) == len(selected_cases)
             gate['manifestSha256']=digest({k:v for k,v in gate.items() if k not in ('eligible','manifestSha256')})
@@ -814,23 +815,30 @@ class AgentEvolution:
                 if (current['version'], current['cardSha256']) != (version, card_sha):
                     self._finish(workspace_id, cycle_id, 'OBSERVING', ['PREFERRED_VERSION_CHANGED'], gate=gate)
                     return
+                if [case['id'] for case in self._fixed_cases(workspace_id,skill_id,feedback['id'])] != (
+                        gate['regressionSelection']['selectedCaseIds']):
+                    self._finish(workspace_id,cycle_id,'OBSERVING',['FIXED_CASES_CHANGED'],candidate=receipt)
+                    return
                 if gate['noSkill']['retireRecommended']:
                     self._finish(workspace_id, cycle_id, 'OBSERVING', ['RETIRE_RECOMMENDED'],
-                        action='RETIRE', gate=gate, candidate=receipt['payload'], referenceSkill=skill_binding)
+                        action='RETIRE', gate=gate, candidate=receipt, referenceSkill=skill_binding)
+                    return
+                if action == 'RETIRE':
+                    self._finish(workspace_id,cycle_id,'OBSERVING',['RETIRE_BASELINE_INSUFFICIENT'],gate=gate)
                     return
                 if not gate['eligible'] or policy['mode'] != 'AUTO':
                     status = 'STOPPED' if 'REGRESSION_DETECTED' in gate['reasons'] else 'OBSERVING'
                     reasons = gate['reasons'] or ['POLICY_REQUIRES_OBSERVATION']
-                    self._finish(workspace_id, cycle_id, status, reasons, gate=gate, candidate=receipt['payload'])
+                    self._finish(workspace_id, cycle_id, status, reasons, gate=gate, candidate=receipt)
                     return
                 base_import = self._current_import(workspace_id, skill_id)
-                adoption = self._append('skill_adoption', {'skillId': skill_id, 'version': candidate.skill_version,
-                    'cardSha256': digest(candidate.to_dict()), 'previousVersion': version,
+                adoption = self._append('skill_adoption', {'skillId': skill_id, 'version': candidate_dto['version'],
+                    'cardSha256': candidate_dto['cardSha256'], 'previousVersion': version,
                     'importId': base_import['id'], 'policyId': policy['id'],
                     'gateId': gate_record['id'], 'gateSha256': gate['manifestSha256'],
                     'scope': 'PRODUCT_PREFERRED_INSTRUCTIONS', 'legacyTrustPromotion': False},
                     workspace_id, cycle_id, record_id=cycle_id + '-adoption')
-                self._finish(workspace_id, cycle_id, 'ADOPTED', [], candidate=receipt['payload'],
+                self._finish(workspace_id, cycle_id, 'ADOPTED', [], candidate=receipt,
                     adoptionId=adoption['id'], gate=gate)
         except Exception as error:
             code = error.code if isinstance(error, ApiError) else 'EVOLUTION_OPERATION_UNCONFIRMED'
@@ -846,6 +854,23 @@ class AgentEvolution:
                 self._active.discard(cycle_id)
                 self._limits.pop(cycle_id,None)
             self._slots.release()
+
+    def _create_candidate(self, workspace_id, cycle_id, reference, card, draft, policy):
+        self.assert_cycle_current(workspace_id, cycle_id)
+        draft_sha = digest(draft)
+        self._append('skill_candidate_intent', {'referenceSkill':reference,'draft':draft,'draftSha256':draft_sha},
+            workspace_id,cycle_id,record_id=cycle_id+'-candidate-intent')
+        with self._lock, self._core() as connection:
+            manager = SkillManager(connection)
+            candidate = manager.create_version(reference['skillId'],
+                **{key:draft[key] for key in ('name','description','instructions','allowed_tools')},
+                source=SkillSource('DERIVED',card.ref))
+            manager.promote(reference['skillId'],candidate.skill_version,'SHADOW')
+        receipt = self._append('skill_candidate', {'skillId':reference['skillId'],
+            'version':candidate.skill_version,'cardSha256':digest(candidate.to_dict()),
+            'source':reference['source'],'referenceVersion':reference['version'],'draftSha256':draft_sha,
+            'policyId':policy['id'],'permissionsGranted':False},workspace_id,cycle_id,record_id=cycle_id+'-candidate')
+        return self._card(workspace_id,reference['skillId'],candidate.skill_version)[0], receipt['payload']
 
     def _evaluate_result(self, workspace_id, cycle_id, source, reference, candidate, checks, policy, action, result):
         if type(result) is not dict or not {'referenceTurnId', 'candidateTurnId'} <= result.keys():
@@ -907,11 +932,11 @@ class AgentEvolution:
                 else:
                     for command, row in zip(commands, observed):
                         command.update(noSkillPassed=row['passed'], noSkillReceiptId=row['receiptId'])
-        position_judge = self._position_review(workspace_id, cycle_id, source['id'], tasks, checks, policy)
+        position_judge = self._position_review(workspace_id, cycle_id, source['id'], tasks, checks, commands, policy)
         gate=assess_comparison(*tasks[:2], reference, candidate, checks,
             output_paths=[artifact['path'] for artifact in source.get('artifacts', [])],command_checks=commands,
             no_skill=no_skill,no_skill_violations=violations,action=action,
-            position_judge=position_judge if policy['reviewerProfileId'] else None)
+            position_judge=position_judge)
         gate['positionJudge'] = position_judge
         if no_skill is None:
             gate['noSkill'] = {'retireRecommended':False, 'status':'NOT_RUN',

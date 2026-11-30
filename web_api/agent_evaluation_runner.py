@@ -166,7 +166,7 @@ def evaluate_candidate(service, request):
         no_redirected_parents(directory)
         root=directory/'workspace'
         root.mkdir(parents=True,exist_ok=False)
-        wid=service.store.append('workspace',{'name':'Skill comparison '+role,'path':str(root),
+        wid=service.store.append('workspace',{'name':'Skill comparison','path':str(root),
             'rootIdentity':root_identity(root),'policy':{'writeMode':'write','evolutionMode':'off','style':workspace['policy']['style']},
             'shareWithProvider':True,'internalEvaluation':True})['id']
         if execution['enabled']:

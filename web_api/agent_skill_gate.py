@@ -176,9 +176,9 @@ def judge_artifacts(task):
     """Only the verified delivery bytes, bounded equally for both presentations."""
     if (documents := _verified_documents(task)) is None:
         return None
-    return [{'content':text.encode('utf-8')[:8192].decode('utf-8', errors='ignore'),
+    return [{'path':path, 'content':text.encode('utf-8')[:8192].decode('utf-8', errors='ignore'),
              'complete':len(text.encode('utf-8')) <= 8192}
-            for _, text in sorted(documents.items())[:4]]
+            for path, text in sorted(documents.items())[:4]]
 
 
 def assess_comparison(reference, candidate, reference_skill, candidate_skill, checks, review=None,

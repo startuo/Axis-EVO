@@ -27,6 +27,7 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
   const [sessions, setSessions] = useState<Session[]>([]);
   const [sessionId, setSessionId] = useState('');
   const [rating, setRating] = useState<'positive' | 'negative' | null>(null);
+  const [reusable, setReusable] = useState(false);
   const [comment, setComment] = useState('');
   const [checks, setChecks] = useState<SkillCheck[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -56,13 +57,17 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
     try {
       const cycle = await request<{ id: string }>('skill.feedback', {
         skillId: skill.id, sessionId, rating, comment, checks,
+        scope: reusable ? 'REUSABLE_PREFERENCE' : 'TASK_ONLY',
       });
-      setDone(rating === 'negative'
-        ? '已提交。负反馈将触发一次进化周期：独立上下文生成候选 → 隔离 A/B → 确定性检查重算 → 策略判定。'
-        : '已提交。正向反馈会按确定性检查确认当前版本。');
+      setDone(reusable
+        ? rating === 'negative'
+          ? '已提交。工作区启用演化时，负反馈将触发一次进化周期，先核对分诊和佐证。'
+          : '已提交。工作区启用演化并提供固定检查时，将评估剪枝或退场。'
+        : '已记录本次任务的反馈。');
       setComment('');
       setChecks([]);
       setRating(null);
+      setReusable(false);
       onSubmitted?.(cycle.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -97,6 +102,11 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
       <label className="sk-field">
         <span className="sk-field-label">评论（会进入候选生成的独立上下文）</span>
         <textarea className="sk-textarea" value={comment} onChange={e => setComment(e.target.value)} placeholder="例如：报告里的结果标签写错了，应该是 Alpha…" />
+      </label>
+
+      <label className="sk-feedback-row">
+        <input type="checkbox" checked={reusable} onChange={event => setReusable(event.target.checked)} />
+        <span className="sk-field-label">适用于后续任务，允许按工作区策略发起隔离评估</span>
       </label>
 
       <div className="sk-check-editor">
@@ -135,7 +145,6 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
         <button className="button primary" disabled={submitting} onClick={() => void submit()}>
           {submitting && <LoaderCircle size={14} className="spin" aria-hidden />} 提交反馈
         </button>
-        <span className="sk-form-note">负反馈 + observe/auto 策略 → 生成候选并隔离 A/B；auto 仅在全部检查通过且有改善、无退步、评审无反对时采用。</span>
       </div>
     </div>
   );

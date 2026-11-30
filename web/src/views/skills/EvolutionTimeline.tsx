@@ -189,7 +189,7 @@ function ProductCycle({ cycle, onArchive }: { cycle: ProductEvolutionCycle; onAr
         )}
         {cases.map(example => (
           <details className="sk-cycle-checks" key={example.experienceId}>
-            <summary>历史案例 {example.experienceId}</summary>
+            <summary title={example.experienceId}>历史案例 {example.experienceId.slice(-12)}</summary>
             {renderChecks([...example.checks, ...example.commandChecks])}
             {example.reasons.length > 0 && <ul className="sk-cycle-reasons">{example.reasons.map(reason => <li key={reason}>{reason}</li>)}</ul>}
           </details>

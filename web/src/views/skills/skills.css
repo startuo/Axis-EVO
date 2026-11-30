@@ -16,9 +16,9 @@
 
 /* ---- policy selector ---- */
 .sk-policy { display: flex; align-items: center; gap: 8px; }
-.sk-policy-label { font-size: var(--fs-label); color: var(--text-muted); }
+.sk-policy-label { font-size: var(--fs-label); color: var(--text-muted); white-space: nowrap; }
 .sk-policy-group { display: flex; gap: 2px; padding: 3px; border-radius: var(--radius-pill); background: var(--bg-elevated); border: 1px solid var(--border-subtle); }
-.sk-policy-btn { padding: 4px 14px; border-radius: var(--radius-pill); font-size: var(--fs-label); font-weight: 500; color: var(--text-secondary); transition: background var(--dur-fast), color var(--dur-fast); }
+.sk-policy-btn { padding: 4px 14px; border-radius: var(--radius-pill); font-size: var(--fs-label); font-weight: 500; color: var(--text-secondary); white-space: nowrap; transition: background var(--dur-fast), color var(--dur-fast); }
 .sk-policy-btn:hover { color: var(--text-primary); }
 .sk-policy-btn[aria-pressed='true'] { background: var(--bg-active); color: var(--text-primary); }
 .sk-policy-btn.auto[aria-pressed='true'] { background: var(--accent-brand-soft); color: var(--accent-brand); }
@@ -160,6 +160,10 @@
   .sk-split { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
   .sk-list-pane { max-height: 240px; }
   .sk-mcp-form-grid { grid-template-columns: 1fr; }
+}
+@media (max-width: 520px) {
+  .sk-header-actions { flex-wrap: wrap; }
+  .sk-policy-btn { padding-inline: 9px; }
 }
 .sk-sim { display: grid; grid-template-columns: minmax(65px, auto) minmax(0, 1fr); gap: 6px 12px; margin: 10px 0 6px; color: var(--text-secondary); font-size: var(--fs-label); }
 .sk-sim dt { color: var(--text-primary); }
