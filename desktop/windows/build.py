@@ -1,19 +1,24 @@
 """Build the x64 preview installer with pinned CPython, wheels and NSIS."""
 from argparse import ArgumentParser
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 from time import perf_counter
 from urllib.request import urlopen
-from zipfile import ZipFile
+from zipfile import ZIP_DEFLATED, ZipFile
 
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
+sys.path.insert(0,str(ROOT))
+from web_api.memory.schema import TARGET_SCHEMA_VERSION
+from web_api.release_meta import INSTALLER_NAME, MEMORY_ZIP_NAME, RELEASE, RELEASES
 PYTHON = (
     'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip',
     '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38',
@@ -22,7 +27,6 @@ NSIS = (
     'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip',
     'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1',
 )
-PRODUCT = 'Axis-Evo-0.1.0-Preview-M9.5-Setup.exe'
 
 
 def digest(path):
@@ -96,7 +100,7 @@ def collect_licenses(app, runtime, compiler):
             if candidate.is_file() and candidate.name.lower().startswith(('license', 'copying', 'notice')):
                 shutil.copyfile(candidate, notices / (location.replace('/', '_') + '_' + candidate.name))
     (notices / 'NOTICE.txt').write_text(
-        'Axis-Evo 0.1.0 Preview M9.5, built from https://github.com/startuo/Axis-EVO\n'
+        f'Axis-Evo {RELEASE["version"]}, built from https://github.com/startuo/Axis-EVO\n'
         'Third-party Python wheel license files are in runtime/packages/*.dist-info.\n'
         'Font licenses are in app/web/dist/fonts. Edge extension notices are in app/browser/edge-extension/vendor.\n',
         encoding='utf-8',
@@ -113,16 +117,53 @@ def installer_lists(stage, install, uninstall):
         if any(c in str(item) for c in ('"', '$', '\n', '\r')):
             raise ValueError('A build path cannot be represented in NSIS')
         dirs.update(parent for parent in loc.parents if parent != Path('.'))
-        install_lines.extend([f'SetOutPath "$INSTDIR\\{loc.parent}"', f'File "{item}"'])
+        if loc != Path('app/install-manifest.json'):
+            install_lines.extend([f'SetOutPath "$INSTDIR\\{loc.parent}"', f'File "{item}"'])
         uninstall_lines.append(f'Delete "$INSTDIR\\{loc}"')
     uninstall_lines.extend(f'RMDir "$INSTDIR\\{p}"' for p in sorted(dirs, key=lambda p: (-len(p.parts), str(p))))
     install.write_text('\n'.join(install_lines), encoding='utf-8')
     uninstall.write_text('\n'.join(uninstall_lines), encoding='utf-8')
 
 
+def json_file(path, data):
+    path.write_text(json.dumps(data,indent=2,ensure_ascii=False) + '\n',encoding='utf-8')
+
+
+def portable_memory(build, target, exe, cache):
+    portable = build / 'axis-memory'
+    runtime = portable / 'runtime'
+    package = portable / 'app/web_api'
+    runtime.mkdir(parents=True)
+    with ZipFile(download(cache,PYTHON)) as archive:
+        archive.extractall(runtime)
+    (runtime / 'python313._pth').write_text('python313.zip\n.\n../app\n',encoding='ascii')
+    shutil.copyfile(exe,portable / exe.name)
+    shutil.copytree(ROOT / 'web_api/memory',package / 'memory',ignore=shutil.ignore_patterns('__pycache__','*.pyc'))
+    for name in ('__init__.py','schemas.py','release_meta.py','release-meta.json'):
+        shutil.copyfile(ROOT / 'web_api' / name,package / name)
+    (portable / 'README.txt').write_text(
+        f'Axis Memory {RELEASE["version"]}\n\nRun axis-memory.exe --help.\n'
+        'Run axis-memory.exe --scope global mcp or axis-memory.exe --workspace <id> mcp for stdio.\n'
+        'The default database is in the Axis-Evo local profile. Use --db to select an explicit database.\n',
+        encoding='utf-8')
+    smoke_db = build / 'portable-smoke.sqlite3'
+    raw = subprocess.check_output([str(portable / exe.name),'--db',str(smoke_db),'doctor','--json'])
+    if not json.loads(raw)['ok']:
+        raise ValueError('Standalone CLI failed its build smoke test')
+    with ZipFile(target,'x',compression=ZIP_DEFLATED,compresslevel=6) as archive:
+        for file in sorted(portable.rglob('*')):
+            if file.is_file():
+                archive.write(file,Path('Axis-Memory') / file.relative_to(portable))
+    with ZipFile(target) as archive:
+        if archive.testzip() is not None:
+            raise ValueError('Standalone archive failed integrity check')
+
+
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / '.local/m9.5-build')
+    parser.add_argument('--output', type=Path, default=ROOT / '.local/m10-build')
+    parser.add_argument('--download-cache', type=Path)
+    parser.add_argument('--build-memory-standalone', action='store_true')
     parser.add_argument('--skip-npm-ci', action='store_true',
                         help='Reuse a previously built, unchanged and complete npm installation')
     args = parser.parse_args()
@@ -130,10 +171,11 @@ def main():
         parser.error('Build on Windows x64')
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    cache = output / 'downloads'
-    cache.mkdir(exist_ok=True)
-    target = output / PRODUCT
-    if target.exists():
+    cache = (args.download_cache or output / 'downloads').resolve()
+    cache.mkdir(parents=True,exist_ok=True)
+    target = output / INSTALLER_NAME
+    standalone = output / MEMORY_ZIP_NAME
+    if target.exists() or (args.build_memory_standalone and standalone.exists()):
         parser.error('Choose a new output directory or move the existing installer first')
 
     build_started = perf_counter()
@@ -151,6 +193,10 @@ def main():
     for folder in ('src/axis_evo', 'web_api', 'examples', 'web/dist', 'browser/edge-extension'):
         shutil.copytree(ROOT / folder, app / folder,
                         ignore=shutil.ignore_patterns('tests', '__pycache__', '*.pyc', '.pytest_cache'))
+    manifest = app / 'install-manifest.json'
+    frontend = app / 'web/dist'
+    json_file(manifest,{'product':'Axis-Evo','version':RELEASE['version'],
+        'frontendFiles':[file.relative_to(frontend).as_posix() for file in sorted(frontend.rglob('*')) if file.is_file()]})
     with ZipFile(download(cache, PYTHON)) as archive:
         archive.extractall(runtime)
     with ZipFile(download(cache, NSIS)) as archive:
@@ -176,19 +222,49 @@ def main():
     subprocess.run([str(csc), '/nologo', '/optimize+', '/reference:System.Drawing.dll',
                     f'/out:{icon_builder}', str(HERE / 'IconBuilder.cs')], check=True)
     subprocess.run([str(icon_builder), str(icon_source), str(icon)], check=True)
-    subprocess.run([str(csc), '/nologo', '/target:winexe', '/platform:x64', '/optimize+',
+    version_number = '.'.join(map(str, RELEASE['versionTuple']))
+    csharp_version = build / 'Release.cs'
+    csharp_version.write_text(
+        'using System.Reflection;\n[assembly: AssemblyTitle("Axis-Evo")]\n'
+        f'[assembly: AssemblyProduct("Axis-Evo {RELEASE["version"]}")]\n'
+        '[assembly: AssemblyCompany("Axis-Evo")]\n'
+        f'[assembly: AssemblyFileVersion("{version_number}")]\n[assembly: AssemblyVersion("{version_number}")]\n'
+        f'namespace AxisEvo.Desktop {{ internal static class Release {{ internal const string Version = "{RELEASE["version"]}"; }} }}\n',
+        encoding='utf-8')
+    sources = [str(csharp_version),str(HERE / 'AxisMemoryCli.cs')]
+    subprocess.run([str(csc), '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/main:AxisEvo.Desktop.Launcher',
                     '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
-                    f'/win32icon:{icon}', f'/out:{stage / "Axis-Evo.exe"}', str(HERE / 'AxisLauncher.cs')],
+                    f'/win32icon:{icon}', f'/out:{stage / "Axis-Evo.exe"}', str(HERE / 'AxisLauncher.cs'), *sources],
                    check=True)
+    memory_exe = stage / 'axis-memory.exe'
+    subprocess.run([str(csc),'/nologo','/target:exe','/platform:x64','/optimize+',
+                    f'/win32icon:{icon}',f'/out:{memory_exe}',*sources],check=True)
+    retire = build / 'AxisInstallRetirement.exe'
+    legacy = HERE / 'legacy-m95-web.txt'
+    subprocess.run([str(csc),'/nologo','/target:winexe','/platform:x64','/optimize+',
+                    '/reference:System.Web.Extensions.dll',f'/resource:{legacy},AxisEvo.M95Assets',
+                    f'/out:{retire}',str(HERE / 'InstallRetirement.cs')],check=True)
     install, uninstall = build / 'install.nsh', build / 'uninstall.nsh'
     installer_lists(stage, install, uninstall)
     nsis_started = perf_counter()
     subprocess.run([str(compiler), '/INPUTCHARSET', 'UTF8', f'/DOUTPUT={target}',
                     f'/DAPP_ICON={icon}', f'/DINSTALL_FILES={install}', f'/DUNINSTALL_FILES={uninstall}',
-                    f'/DAPP_PAYLOAD={app}',
+                    f'/DAPP_PAYLOAD={app}', f'/DRELEASE={RELEASE["version"]}', f'/DVERSION_NUMBER={version_number}',
+                    f'/DRETIRE_HELPER={retire}', f'/DINSTALL_MANIFEST={manifest}',
                     str(HERE / 'setup.nsi')], check=True)
     checksum = digest(target)
     target.with_suffix('.exe.sha256').write_text(f'{checksum}  {target.name}\n', encoding='ascii')
+    latest = output / 'latest.json'
+    json_file(latest,{'version':RELEASE['version'],'versionTuple':RELEASE['versionTuple'],'channel':RELEASE['channel'],
+        'installerName':target.name,'installerUrl':f'{RELEASES}download/{RELEASE["tag"]}/{target.name}',
+        'sha256':checksum,'sizeBytes':target.stat().st_size,'minMemorySchemaVersion':TARGET_SCHEMA_VERSION,
+        'releaseNotes':RELEASE['releaseNotes'],'publishedAt':datetime.now(timezone.utc).isoformat(timespec='seconds')})
+    release_files = [target,latest]
+    if args.build_memory_standalone:
+        portable_memory(build,standalone,memory_exe,cache)
+        standalone.with_suffix('.zip.sha256').write_text(f'{digest(standalone)}  {standalone.name}\n',encoding='ascii')
+        release_files.append(standalone)
+    (output / 'SHA256SUMS.txt').write_text(''.join(f'{digest(path)}  {path.name}\n' for path in release_files),encoding='ascii')
     elapsed = perf_counter()
     print(json.dumps({'installer': str(target), 'sha256': checksum, 'bytes': target.stat().st_size,
                       'payload': str(stage), 'iconSourceSha256': digest(icon_source),

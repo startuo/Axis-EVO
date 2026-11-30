@@ -313,6 +313,10 @@ export class HttpAxisClient implements AxisClient {
         return this.get(`${AGENT}/artifacts/${enc(text(params.artifactId))}`);
       case 'event.read':
         return this.get(`${AGENT}/events/${enc(text(params.eventId))}`);
+      case 'updates.status':
+        return this.get(`${AGENT}/updates`);
+      case 'updates.check': case 'updates.download': case 'updates.apply':
+        return this.post(`${AGENT}/updates/${method.slice(8)}`, {});
       case 'memory.list':
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/memory`,
           params, ['scope','category','status']));

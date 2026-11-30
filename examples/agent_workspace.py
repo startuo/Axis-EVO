@@ -48,7 +48,7 @@ def product_config(data_dir, network_config=None):
         parse_local_gateways(value.get('local_gateways',[])),parse_provider_routes(value.get('provider_routes',[]),endpoints))
 
 
-def serve(data_dir, network_config, port, web_root, *, open_browser=False, desktop=False):
+def serve(data_dir, network_config, port, web_root, *, open_browser=False, desktop=False, desktop_updater=None):
     bound=runtime=credentials=server=None
     try:
         web_root=require_frontend(web_root) if web_root is not None else None
@@ -65,7 +65,7 @@ def serve(data_dir, network_config, port, web_root, *, open_browser=False, deskt
         require_existing_runtime(config,workbench)
         runtime=RuntimeService(config,workbench,ProviderStore(config,initialize=False))
         server=RuntimeServer(('127.0.0.1',port),ReadFacade(workbench),runtime,
-            web_root=web_root,bound_socket=bound,credential_manager=credentials)
+            web_root=web_root,bound_socket=bound,credential_manager=credentials,desktop_updater=desktop_updater)
         bound=None
         if desktop:
             def stop_on_host_exit():

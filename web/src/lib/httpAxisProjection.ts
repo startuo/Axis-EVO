@@ -241,7 +241,11 @@ export class ConversationProjection {
         append({ ...start, kind: 'message', role: 'assistant', text: '',
           metadata: { ...start.metadata, decision } });
       } else if (answer && answer !== turn?.lastAssistant) {
-        append({ ...start, kind: 'message', role: 'assistant', text: answer });
+        const basis = text(payload.completionBasis);
+        const command = basis === 'HOST_MEMORY_REMEMBER' ? 'remember' : basis === 'HOST_MEMORY_FORGET' ? 'forget'
+          : basis === 'HOST_MEMORY_MEMORY' ? 'memory' : undefined;
+        append({ ...start, kind: 'message', role: 'assistant', text: answer,
+          ...(command && { metadata: { ...start.metadata, command } }) });
       } else if (!answer && code && status !== 'cancelled') {
         append({ ...start, kind: 'error', error: code });
       }

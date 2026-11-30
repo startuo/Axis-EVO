@@ -13,7 +13,7 @@ from .l2_bridge import L2Bridge
 from .redaction import MemoryFault, scan_sensitive_text
 from .schema import initialize, transaction, utc_now
 from .snapshot import (CATEGORIES, DEFAULT_BUDGET, NOT_TOMBSTONED, PRIORITY, VISIBLE,
-                       compile_snapshot, latest, snapshot_dto, token_count)
+                       compile_snapshot, latest, render_snapshot, snapshot_dto, token_count)
 
 
 _STATES = ('confirmed','candidate','conflict_pending','superseded','tombstoned')
@@ -24,6 +24,9 @@ _CJK = re.compile(r'([\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U000323
 _WORDS = re.compile(r'[^\W_]+')
 _ID = re.compile(r'mem_[a-f0-9]{32}\Z')
 _POOL = f"{VISIBLE} AND m.status='confirmed' AND m.allow_tool_retrieval=1 AND {NOT_TOMBSTONED}"
+_GENERIC_TITLES = frozenset(('preference', 'preferences', 'constraint', 'constraints', 'decision', 'decisions',
+    'memory', 'memories', 'meeting', 'general', 'generalnotes', 'projectnotes', 'important', 'importantnotice',
+    '工作区默认偏好', '项目通用说明', '默认工作约定', '常用注意事项', '项目基本信息'))
 
 
 def _normalized(text):
@@ -72,14 +75,14 @@ def _event(connection, event, wid, mid='', **payload):
         VALUES (?,?,?,?,?)""", (event,wid,mid,json.dumps(payload,ensure_ascii=False),utc_now()))
 
 
-def _item(connection, wid, mid):
+def _item(connection, wid, mid, *, scope='all'):
     if type(mid) is not str or not _ID.fullmatch(mid):
         raise MemoryFault('MEMORY_NOT_FOUND','记忆不存在或已遗忘。',404)
     row = connection.execute('SELECT * FROM memory_items WHERE id=?', (mid,)).fetchone()
     if row is None or row['status'] == 'tombstoned' or connection.execute(
             'SELECT 1 FROM memory_tombstones WHERE memory_id=?', (mid,)).fetchone():
         raise MemoryFault('MEMORY_NOT_FOUND','记忆不存在或已遗忘。',404)
-    if row['scope'] != 'global' and row['workspace_id'] != wid:
+    if (scope != 'all' and row['scope'] != scope) or (row['scope'] != 'global' and row['workspace_id'] != wid):
         raise MemoryFault('MEMORY_ACCESS_DENIED','当前工作区无法访问此记忆。',403)
     return row
 
@@ -135,8 +138,8 @@ def _search_rows(connection, wid, query, category, scope, limit, *, for_tool=Tru
 
 
 class MemoryStore:
-    def __init__(self, data_dir):
-        self.path = Path(data_dir).absolute() / 'memory.sqlite3'
+    def __init__(self, data_dir, *, db_path=None):
+        self.path = Path(db_path).absolute() if db_path is not None else Path(data_dir).absolute() / 'memory.sqlite3'
         self.l2 = L2Bridge(self.path.with_name('agent.sqlite3'))
         self._ready = False
         self._lock = Lock()
@@ -158,7 +161,7 @@ class MemoryStore:
 
     def remember(self, workspace_id, content, *, scope='workspace', category='fact', title=None, summary=None,
                  source='user_command', conflict_key='', evidence_refs=(),
-                 allow_l0_injection=True, allow_tool_retrieval=True, allow_vault_export=False):
+                 allow_l0_injection=True, allow_tool_retrieval=True, allow_vault_export=False, _vault_revision=None):
         if (type(workspace_id) is not str or not workspace_id or scope not in ('workspace','global')
                 or category not in CATEGORIES or source not in _SOURCES
                 or any(type(flag) is not bool for flag in (allow_l0_injection,allow_tool_retrieval,allow_vault_export))):
@@ -173,15 +176,23 @@ class MemoryStore:
         mid = 'mem_' + uuid4().hex
         confirmed = source in ('user_command','user_ui','evidence_bound')
         with self._db(write=True) as connection:
+            if _vault_revision:
+                path, file_sha = _vault_revision
+                revision = connection.execute("""SELECT memory_id,file_sha256 FROM memory_vault_sources
+                    WHERE workspace_id=? AND scope=? AND source_path=?""", (wid,scope,path)).fetchone()
+                if revision and revision['file_sha256'] == file_sha:
+                    return None
             tomb = _tombstone(connection,scope,wid,digest,conflict_key)
             if tomb and source not in ('user_command','user_ui'):
                 _event(connection,'MEMORY_TOMBSTONE_BLOCKED',workspace_id,tomb['memory_id'],source=source)
             else:
                 existing = connection.execute("""SELECT * FROM memory_items
-                    WHERE scope=? AND workspace_id=? AND status=? AND content_sha256=? AND conflict_key=?
+                    WHERE scope=? AND workspace_id=? AND status IN (?,?) AND content_sha256=? AND conflict_key=?
+                    AND (? NOT IN ('vault_readonly','external_mcp') OR source=?)
                     ORDER BY created_at DESC LIMIT 1""",
-                    (scope,wid,'confirmed' if confirmed else 'candidate',digest,conflict_key)).fetchone()
-                if existing and json.loads(existing['evidence_refs_json']) == refs:
+                    (scope,wid,'confirmed' if confirmed else 'candidate','confirmed' if confirmed else 'conflict_pending',
+                     digest,conflict_key,source,source)).fetchone()
+                if existing and not _vault_revision and json.loads(existing['evidence_refs_json']) == refs:
                     return _dto(existing)
                 now = utc_now()
                 old = _conflict(connection,scope,wid,conflict_key)
@@ -198,6 +209,15 @@ class MemoryStore:
                 current = _item(connection,workspace_id,mid)
                 if confirmed:
                     _index(connection,current)
+                if _vault_revision:
+                    if revision:
+                        connection.execute("""UPDATE memory_items SET status='superseded',updated_at=?
+                            WHERE id=? AND status IN ('candidate','conflict_pending')""", (now,revision['memory_id']))
+                    connection.execute("""INSERT INTO memory_vault_sources
+                        (workspace_id,scope,source_path,file_sha256,memory_id,updated_at) VALUES (?,?,?,?,?,?)
+                        ON CONFLICT(workspace_id,scope,source_path) DO UPDATE SET
+                        file_sha256=excluded.file_sha256,memory_id=excluded.memory_id,updated_at=excluded.updated_at""",
+                        (wid,scope,path,file_sha,mid,now))
                 _event(connection,'MEMORY_EXPLICIT_REASSERTED' if tomb else 'MEMORY_CREATED',
                     workspace_id,mid,scope=scope,status=status,source=source)
                 return _dto(current)
@@ -233,10 +253,10 @@ class MemoryStore:
         _event(connection,'MEMORY_CONFIRMED',workspace_id,mid)
         return _dto(current)
 
-    def forget(self, workspace_id, mid, reason='USER_FORGOT', *, reject=False):
+    def forget(self, workspace_id, mid, reason='USER_FORGOT', *, reject=False, scope='all'):
         reason = _text(reason,120)
         with self._db(write=True) as connection:
-            row = _item(connection,workspace_id,mid)
+            row = _item(connection,workspace_id,mid,scope=scope)
             if reject and row['status'] not in ('candidate','conflict_pending'):
                 raise MemoryFault('MEMORY_REVIEW_STATE','只能拒绝待审条目。',409)
             now = utc_now()
@@ -292,9 +312,9 @@ class MemoryStore:
         with self._db() as connection:
             return [row['id'] for row in _search_rows(connection,workspace_id,query,None,'all',6,for_tool=False)]
 
-    def read(self, workspace_id, mid):
+    def read(self, workspace_id, mid, *, scope='all'):
         with self._db(write=True) as connection:
-            item = _item(connection,workspace_id,mid)
+            item = _item(connection,workspace_id,mid,scope=scope)
             row = connection.execute(f"SELECT * FROM memory_items m WHERE id=? AND {_POOL}",
                 (item['id'],workspace_id)).fetchone()
             if row is None:
@@ -338,6 +358,14 @@ class MemoryStore:
         with self._db() as connection:
             return snapshot_dto(latest(connection,workspace_id,conversation_id))
 
+    def preview_snapshot(self, workspace_id, *, scope='all', budget_tokens=DEFAULT_BUDGET):
+        _filters(None,scope,1,1)
+        with self._db() as connection:
+            rendered, ids = render_snapshot(connection,workspace_id,budget_tokens,scope=scope)
+        return {'itemIds':ids,'itemCount':len(ids),'renderedText':rendered,
+                'tokenCount':token_count(rendered),'budgetTokens':budget_tokens,
+                'sha256':hashlib.sha256(rendered.encode('utf-8')).hexdigest()}
+
     def invalidate_workspace(self, workspace_id):
         if self.path.exists():
             with self._db(write=True) as connection:
@@ -354,13 +382,19 @@ class MemoryStore:
                 WHERE {VISIBLE} AND m.status='confirmed' AND {NOT_TOMBSTONED}""",(workspace_id,)).fetchall() if enabled else []
             deltas = {row['id'] for row in visible if row['allow_l0_injection']}
             tools = {row['id'] for row in visible if row['allow_tool_retrieval']}
-            suppressed = connection.execute(f"""SELECT m.content,m.summary FROM memory_items m WHERE {VISIBLE} AND
+            suppressed = connection.execute(f"""SELECT m.content,m.summary,m.title FROM memory_items m WHERE {VISIBLE} AND
                 (m.status='tombstoned' OR (?=0 AND m.status IN ('confirmed','superseded')))
                 AND NOT EXISTS (SELECT 1 FROM memory_items active WHERE active.scope=m.scope
                 AND active.workspace_id=m.workspace_id AND active.content_sha256=m.content_sha256
                 AND active.status='confirmed' AND (active.allow_l0_injection=1 OR active.allow_tool_retrieval=1) AND ?=1)""",
                 (workspace_id,enabled,enabled))
-            texts = sorted({value for row in suppressed for value in row if value}, key=lambda text:(-len(text),text))
+            texts = set()
+            for content, summary, title in suppressed:
+                texts.update(filter(None, (content, summary)))
+                title_key = ''.join(_normalized(title).split())
+                if len(title_key) >= 6 and title_key not in _GENERIC_TITLES:
+                    texts.add(title)
+            texts = sorted(texts,key=lambda text:(-len(text),text))
             return snapshots,deltas,tools,texts
 
     def list(self, workspace_id, *, status=None, category=None, scope='all'):

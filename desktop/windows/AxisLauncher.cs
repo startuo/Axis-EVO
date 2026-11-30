@@ -7,13 +7,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows.Forms;
-using System.Reflection;
-
-[assembly: AssemblyTitle("Axis-Evo")]
-[assembly: AssemblyProduct("Axis-Evo 0.1.0 Preview M9.5")]
-[assembly: AssemblyCompany("Axis-Evo")]
-[assembly: AssemblyFileVersion("0.1.0.95")]
-[assembly: AssemblyVersion("0.1.0.95")]
+using Microsoft.Win32;
 
 namespace AxisEvo.Desktop
 {
@@ -21,19 +15,26 @@ namespace AxisEvo.Desktop
     {
         private static readonly Regex ReadyLine = new Regex(
             @"\AAXIS_READY (http://127\.0\.0\.1:([0-9]{1,5})/#/agent)\z");
+        private static readonly Regex UpdateLine = new Regex(
+            @"\AAXIS_APPLY_UPDATE ([a-f0-9]{64}) (Axis-Evo-[0-9]+\.[0-9]+\.[0-9]+-Preview-M[0-9]+(?:\.[0-9]+)?-Setup\.exe)\z");
+        private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AxisEvoPreview";
         private readonly string statePath;
+        private readonly string feedUrl;
+        private readonly string installedDir;
+        private readonly string installedVersion;
+        private readonly bool silentUpdates;
         private readonly bool openOnStartup;
         private readonly Label status = new Label();
         private readonly Button open = new Button();
         private readonly System.Windows.Forms.Timer startup = new System.Windows.Forms.Timer();
         private Process runtime;
         private string workbench;
+        private string updateName;
+        private string updateHash;
 
         [STAThread]
         private static void Main(string[] args)
         {
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
             string profile = Environment.GetEnvironmentVariable("LOCALAPPDATA");
             if (String.IsNullOrEmpty(profile) || !Path.IsPathRooted(profile))
             {
@@ -41,6 +42,14 @@ namespace AxisEvo.Desktop
                 return;
             }
             string state = Path.GetFullPath(Path.Combine(profile, "Axis-Evo", "Preview"));
+            if (Array.IndexOf(args, "--update-handoff") == 0)
+            {
+                RunUpdateHandoff(state, args);
+                return;
+            }
+            Application.EnableVisualStyles();
+            Application.SetCompatibleTextRenderingDefault(false);
+            var launcher = new Launcher(state, args);
             byte[] hash;
             using (var sha = SHA256.Create())
                 hash = sha.ComputeHash(Encoding.UTF8.GetBytes(state.ToUpperInvariant()));
@@ -54,16 +63,39 @@ namespace AxisEvo.Desktop
                     MessageBox.Show("Axis-Evo 已在运行。请使用已有的启动窗口打开工作台。", "Axis-Evo");
                     return;
                 }
-                try { Application.Run(new Launcher(state, Array.IndexOf(args, "--no-open") == -1)); }
+                try { Application.Run(launcher); }
                 finally { singleton.ReleaseMutex(); }
             }
+            launcher.InstallDownloadedUpdate();
+            launcher.Dispose();
         }
 
-        private Launcher(string state, bool autoOpen)
+        private Launcher(string state, string[] args)
         {
             statePath = state;
-            openOnStartup = autoOpen;
-            Text = "Axis-Evo 0.1.0 Preview M9.5";
+            openOnStartup = Array.IndexOf(args, "--no-open") == -1;
+            silentUpdates = Array.IndexOf(args, "--silent-updates") >= 0;
+            installedDir = Path.GetFullPath(AppDomain.CurrentDomain.BaseDirectory);
+            installedVersion = Release.Version;
+            int feedIndex = Array.IndexOf(args, "--feed-url");
+            if (feedIndex >= 0 && feedIndex + 1 < args.Length)
+            {
+                feedUrl = args[feedIndex + 1];
+                // Only the explicit offline test entry can drive an installation registered by a legacy launcher.
+                using (RegistryKey key = Registry.CurrentUser.OpenSubKey(UninstallKey))
+                {
+                    if (key != null && (key.GetValue("DisplayVersion") as string) == "0.1.0 Preview M9.5")
+                    {
+                        string path = key.GetValue("InstallLocation") as string;
+                        if (!String.IsNullOrEmpty(path) && Path.IsPathRooted(path) && File.Exists(Path.Combine(path, "Axis-Evo.exe")))
+                        {
+                            installedDir = Path.GetFullPath(path);
+                            installedVersion = "0.1.0 Preview M9.5";
+                        }
+                    }
+                }
+            }
+            Text = "Axis-Evo " + Release.Version;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Font;
@@ -104,8 +136,9 @@ namespace AxisEvo.Desktop
                 var config = new ProcessStartInfo
                 {
                     FileName = Path.Combine(install, "runtime", "python.exe"),
-                    // Path.Combine supplies a fixed final segment and no trailing slash.
-                    Arguments = "-B -X utf8 -m examples.windows_preview \"" + statePath + "\"",
+                    Arguments = "-B -X utf8 -m examples.windows_preview " + WindowsArguments.Quote(statePath)
+                        + (feedUrl == null ? "" : " --feed-url " + WindowsArguments.Quote(feedUrl)
+                        + " --installed-version " + WindowsArguments.Quote(installedVersion)),
                     WorkingDirectory = Path.Combine(install, "app"),
                     UseShellExecute = false,
                     CreateNoWindow = true,
@@ -118,7 +151,7 @@ namespace AxisEvo.Desktop
                 var child = new Process { StartInfo = config, EnableRaisingEvents = true };
                 child.OutputDataReceived += (sender, evt) =>
                 {
-                    if (evt.Data != null) OnUi(() => AcceptReady(child, evt.Data));
+                    if (evt.Data != null) OnUi(() => AcceptControl(child, evt.Data));
                 };
                 child.ErrorDataReceived += (sender, evt) =>
                 {
@@ -182,6 +215,119 @@ namespace AxisEvo.Desktop
             if (openOnStartup) OpenWorkbench();
         }
 
+        private void AcceptControl(Process child, string line)
+        {
+            if (runtime != child || child.HasExited) return;
+            Match match = UpdateLine.Match(line);
+            if (!match.Success)
+            {
+                AcceptReady(child, line);
+                return;
+            }
+            try
+            {
+                using (OpenVerifiedUpdate(statePath, installedDir, match.Groups[2].Value, match.Groups[1].Value)) { }
+                if (!StopRuntime(true)) throw new IOException("Runtime did not exit cleanly");
+                updateName = match.Groups[2].Value;
+                updateHash = match.Groups[1].Value;
+                Close();
+            }
+            catch (IOException) { status.Text = "更新未启动。请重新打开 Axis-Evo 后检查安装包。"; }
+            catch (UnauthorizedAccessException) { status.Text = "没有访问更新包的权限。"; }
+        }
+
+        private static FileStream OpenVerifiedUpdate(string state, string install, string name, string expected)
+        {
+            string path = Path.Combine(state, "updates", name);
+            foreach (string candidate in new[] { path, install })
+            {
+                string part = candidate;
+                while (!String.IsNullOrEmpty(part))
+                {
+                    if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0)
+                        throw new IOException("Redirected update path");
+                    part = Path.GetDirectoryName(part);
+                }
+            }
+            var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
+            try
+            {
+                if (file.Length == 0 || file.Length > 128L * 1024 * 1024) throw new IOException("Invalid installer size");
+                using (var sha = SHA256.Create())
+                    if (BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant() != expected)
+                        throw new IOException("Installer hash mismatch");
+                return file;
+            }
+            catch { file.Dispose(); throw; }
+        }
+
+        private void InstallDownloadedUpdate()
+        {
+            if (updateName == null) return;
+            try
+            {
+                using (OpenVerifiedUpdate(statePath, installedDir, updateName, updateHash))
+                {
+                    // The copy runs outside the install directory. It waits until this executable's image is unloaded.
+                    string runner = Path.Combine(statePath, "updates", "handoff-" + Guid.NewGuid().ToString("N") + ".exe");
+                    File.Copy(Application.ExecutablePath, runner, false);
+                    Process.Start(new ProcessStartInfo(runner)
+                    {
+                        Arguments = String.Join(" ", Array.ConvertAll(new[] { "--update-handoff", Process.GetCurrentProcess().Id.ToString(),
+                            installedDir, updateName, updateHash, silentUpdates ? "silent" : "guided",
+                            openOnStartup ? "open" : "no-open" }, WindowsArguments.Quote)),
+                        UseShellExecute = false
+                    }).Dispose();
+                }
+            }
+            catch (Exception error) { RecordUpdateFailure(statePath, error); }
+        }
+
+        private static void RunUpdateHandoff(string state, string[] args)
+        {
+            int parent;
+            if (args.Length != 7 || !Int32.TryParse(args[1], out parent) || parent <= 0
+                || !Path.IsPathRooted(args[2]) || !UpdateLine.IsMatch("AXIS_APPLY_UPDATE " + args[4] + " " + args[3])
+                || !String.Equals(Path.GetDirectoryName(Application.ExecutablePath), Path.Combine(state, "updates"), StringComparison.OrdinalIgnoreCase))
+                return;
+            try
+            {
+                Process source;
+                try { source = Process.GetProcessById(parent); }
+                catch (ArgumentException) { source = null; } // It already exited before the helper started.
+                if (source != null)
+                    using (source)
+                        if (!source.WaitForExit(15000)) throw new IOException("Launcher did not exit");
+                string installDir = Path.GetFullPath(args[2]);
+                bool silent = args[5] == "silent";
+                Process installer;
+                using (OpenVerifiedUpdate(state, installDir, args[3], args[4]))
+                    installer = Process.Start(new ProcessStartInfo(Path.Combine(state, "updates", args[3]))
+                    {
+                        Arguments = (silent ? "/S " : "") + "/D=" + installDir.TrimEnd('\\'),
+                        UseShellExecute = false
+                    });
+                using (installer)
+                {
+                    if (!silent) return;
+                    installer.WaitForExit();
+                    if (installer.ExitCode != 0) throw new IOException("Setup did not finish");
+                    Process.Start(new ProcessStartInfo(Path.Combine(installDir, "Axis-Evo.exe"))
+                    {
+                        Arguments = args[6] == "open" ? "" : "--no-open",
+                        UseShellExecute = false
+                    }).Dispose();
+                }
+            }
+            catch (Exception error) { RecordUpdateFailure(state, error); }
+        }
+
+        private static void RecordUpdateFailure(string state, Exception error)
+        {
+            File.AppendAllText(Path.Combine(state,"update.log"),
+                DateTime.UtcNow.ToString("O") + " UPDATER_LAUNCH_FAILED " + error.GetType().Name + "\n", Encoding.UTF8);
+        }
+
         private void OpenWorkbench()
         {
             if (workbench == null) return;
@@ -192,24 +338,32 @@ namespace AxisEvo.Desktop
             }
         }
 
-        private void StopRuntime()
+        private bool StopRuntime(bool requireGraceful = false)
         {
             Process child = runtime;
-            runtime = null;
-            if (child == null) return;
+            if (child == null) return true;
+            bool exited = false;
             try
             {
-                if (child.HasExited) return;
-                child.StandardInput.Close();
-                if (!child.WaitForExit(8000))
+                if (!child.HasExited) child.StandardInput.Close();
+                if (!child.WaitForExit(8000) && !requireGraceful)
                 {
                     child.Kill();
                     child.WaitForExit(2000);
                 }
+                exited = child.HasExited;
+                return exited && (!requireGraceful || child.ExitCode == 0);
             }
-            catch (InvalidOperationException) { }
-            catch (System.ComponentModel.Win32Exception) { }
-            finally { child.Dispose(); }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
+            finally
+            {
+                if (exited || !requireGraceful)
+                {
+                    runtime = null;
+                    child.Dispose();
+                }
+            }
         }
     }
 }

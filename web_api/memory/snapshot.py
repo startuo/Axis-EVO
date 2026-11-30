@@ -45,16 +45,14 @@ def latest(connection, workspace_id, conversation_id):
            ORDER BY epoch DESC LIMIT 1""", (workspace_id, conversation_id)).fetchone()
 
 
-def compile_snapshot(connection, workspace_id, conversation_id, budget_tokens):
+def render_snapshot(connection, workspace_id, budget_tokens, *, scope='all'):
     if type(budget_tokens) is not int or not 1 <= budget_tokens <= HARD_BUDGET:
         raise MemoryFault('MEMORY_BUDGET_INVALID', '冻结快照预算无效。')
-    previous = latest(connection, workspace_id, conversation_id)
-    if previous is not None and previous['invalidated_at'] is None:
-        return snapshot_dto(previous)
     records = connection.execute(
         f"""SELECT m.id,m.scope,m.category,m.title,m.summary FROM memory_items m
             WHERE {VISIBLE} AND m.status='confirmed' AND m.allow_l0_injection=1 AND {NOT_TOMBSTONED}
-            ORDER BY m.scope DESC,{PRIORITY},m.updated_at DESC,m.id ASC""", (workspace_id,)).fetchall()
+            AND (?='all' OR m.scope=?) ORDER BY m.scope DESC,{PRIORITY},m.updated_at DESC,m.id ASC""",
+        (workspace_id, scope, scope)).fetchall()
     counts = Counter((row['scope'], row['category']) for row in records)
     navigation = ' | '.join(scope + ': ' + ', '.join(
         f'{category}={counts[scope,category]}' for category in CATEGORIES if counts[scope,category])
@@ -71,7 +69,14 @@ def compile_snapshot(connection, workspace_id, conversation_id, budget_tokens):
         body.append(line)
         ids.append(row['id'])
     # An empty snapshot still freezes the epoch without sending an empty memory payload.
-    rendered = HEADER + ''.join(body) + tail if ids else ''
+    return (HEADER + ''.join(body) + tail if ids else ''), ids
+
+
+def compile_snapshot(connection, workspace_id, conversation_id, budget_tokens):
+    previous = latest(connection, workspace_id, conversation_id)
+    if previous is not None and previous['invalidated_at'] is None:
+        return snapshot_dto(previous)
+    rendered, ids = render_snapshot(connection, workspace_id, budget_tokens)
     epoch = previous['epoch'] + 1 if previous else 1
     identity = 'l0_' + uuid4().hex
     now = utc_now()

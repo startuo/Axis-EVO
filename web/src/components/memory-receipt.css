@@ -1,0 +1,6 @@
+.memory-receipt { display: grid; gap: 8px; min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+.memory-receipt p, .memory-receipt ul { margin: 0; }
+.memory-receipt-meta { color: var(--text-muted); }
+.memory-receipt code, .memory-receipt details { font-size: 13px; }
+.memory-receipt summary { cursor: pointer; }
+.memory-receipt pre { margin: 8px 0 0; padding: 8px; background: var(--bg-code); white-space: pre-wrap; }

@@ -9,7 +9,7 @@ from ..schemas import no_redirected_parents
 from .redaction import MemoryFault
 
 
-TARGET_SCHEMA_VERSION = 1
+TARGET_SCHEMA_VERSION = 2
 _V1 = (
     """CREATE TABLE memory_items (
        id TEXT PRIMARY KEY,
@@ -100,6 +100,15 @@ def _apply_v1(connection):
     connection.execute('PRAGMA user_version=1')
 
 
+def _apply_v2(connection):
+    connection.execute("""CREATE TABLE memory_vault_sources (
+        workspace_id TEXT NOT NULL, scope TEXT NOT NULL CHECK(scope IN ('workspace','global')),
+        source_path TEXT NOT NULL, file_sha256 TEXT NOT NULL,
+        memory_id TEXT NOT NULL REFERENCES memory_items(id), updated_at TEXT NOT NULL,
+        PRIMARY KEY(workspace_id,scope,source_path))""")
+    connection.execute('PRAGMA user_version=2')
+
+
 def _connect(path):
     for name in (path.name, path.name+'-wal', path.name+'-shm', path.name+'-journal'):
         checked_path(path.with_name(name))
@@ -135,10 +144,12 @@ def initialize(path):
             version = connection.execute('PRAGMA user_version').fetchone()[0]
             if version > TARGET_SCHEMA_VERSION:
                 raise MemoryFault('MEMORY_SCHEMA_NEWER_THAN_RUNTIME', '记忆库版本高于当前运行时。', 409)
-            if version == 0:
-                if existed:
-                    backups = _backup(path, version)
+            if version < TARGET_SCHEMA_VERSION and (existed or version > 0):
+                backups = _backup(path, version)
+            if version < 1:
                 _apply_v1(connection)
+            if version < 2:
+                _apply_v2(connection)
             connection.commit()
         except BaseException:
             connection.rollback()

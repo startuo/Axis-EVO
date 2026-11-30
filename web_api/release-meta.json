@@ -1,0 +1,7 @@
+{
+  "version": "0.1.0 Preview M10",
+  "versionTuple": [0, 1, 0, 100],
+  "channel": "preview",
+  "tag": "M10",
+  "releaseNotes": "M10 adds local memory, the standalone axis-memory CLI and MCP server, the Obsidian bridge, and verified desktop updates."
+}

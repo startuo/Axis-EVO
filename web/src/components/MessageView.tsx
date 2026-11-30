@@ -18,6 +18,7 @@ import { TurnError } from './TurnError';
 
 const PrismInkStream = lazy(() => import('../themes/obsidian-prism/useInkStream')
   .then(({ PrismInkStream }) => ({ default: PrismInkStream })));
+const MemoryReceipt = lazy(() => import('./MemoryReceipt'));
 
 export function ReasoningBlock({ item }: { item: Item }) {
   const reduce = useReducedMotion();
@@ -106,9 +107,12 @@ function AssistantMessage({ item, onOpenFile }: { item: Item; onOpenFile?: FileA
   const containerRef = useRef<HTMLDivElement>(null);
   const { uiStyle, motionTier } = useAppearanceState();
   const text = item.text ?? '';
+  const command = item.metadata?.command;
   return (
     <div className="msg-assistant" ref={containerRef}>
-      <Markdown text={text} onOpenFile={onOpenFile} />
+      {command === 'remember' || command === 'forget' || command === 'memory'
+        ? <Suspense fallback={null}><MemoryReceipt command={command} text={text} /></Suspense>
+        : <Markdown text={text} onOpenFile={onOpenFile} />}
       {item.streaming && <span className="stream-cursor" aria-hidden />}
       {item.streaming && uiStyle === 'obsidian-prism' && motionTier === 'standard' &&
         <Suspense fallback={null}><PrismInkStream containerRef={containerRef} text={text} /></Suspense>}

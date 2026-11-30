@@ -7,7 +7,6 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 
 !define APP "Axis-Evo"
-!define RELEASE "0.1.0 Preview M9.5"
 !define CURRENT_WINDOW "Axis-Evo ${RELEASE}"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AxisEvoPreview"
 
@@ -15,11 +14,11 @@ Name "${APP} ${RELEASE}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Axis-Evo"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
-VIProductVersion "0.1.0.95"
+VIProductVersion "${VERSION_NUMBER}"
 VIAddVersionKey /LANG=1033 "ProductName" "${APP}"
 VIAddVersionKey /LANG=1033 "CompanyName" "Axis-Evo"
 VIAddVersionKey /LANG=1033 "FileDescription" "Axis-Evo Windows Preview Setup"
-VIAddVersionKey /LANG=1033 "FileVersion" "0.1.0.95"
+VIAddVersionKey /LANG=1033 "FileVersion" "${VERSION_NUMBER}"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${RELEASE}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Axis-Evo"
 
@@ -49,6 +48,9 @@ FunctionEnd
 !macro RequireAxisClosed errorText
   FindWindow $0 "" "${CURRENT_WINDOW}"
   ${If} $0 = 0
+    FindWindow $0 "" "Axis-Evo 0.1.0 Preview M9.5"
+  ${EndIf}
+  ${If} $0 = 0
     FindWindow $0 "" "Axis-Evo 0.1.0 Preview M8"
   ${EndIf}
   ${If} $0 = 0
@@ -62,7 +64,8 @@ FunctionEnd
     ${EndIf}
   ${EndIf}
   ${If} $0 != 0
-    MessageBox MB_ICONSTOP|MB_OK "${errorText}"
+    MessageBox MB_ICONSTOP|MB_OK "${errorText}" /SD IDOK
+    SetErrorLevel 1
     Abort
   ${EndIf}
 !macroend
@@ -226,9 +229,34 @@ Function RetireFrontendFiles
   ${EndIf}
 FunctionEnd
 
+Function PrepareManifestRetirement
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File /oname=AxisInstallRetirement.exe "${RETIRE_HELPER}"
+  File /oname=incoming-manifest.json "${INSTALL_MANIFEST}"
+  ReadRegStr $4 HKCU "${UNINSTALL_KEY}" "DisplayVersion"
+  ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
+  ${If} $0 != $INSTDIR
+    StrCpy $4 ""
+  ${EndIf}
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\AxisInstallRetirement.exe" prepare "$INSTDIR" "$PLUGINSDIR\incoming-manifest.json" "$PLUGINSDIR\retired.txt" "$4"' $0
+  ${If} ${Errors}
+  ${OrIf} $0 != 0
+    Call ManifestRetirementFailed
+  ${EndIf}
+FunctionEnd
+
+Function ManifestRetirementFailed
+  MessageBox MB_ICONSTOP|MB_OK "无法安全退场旧版前端资源。请检查安装目录或关闭占用文件的程序后重试。" /SD IDOK
+  SetErrorLevel 1
+  Abort
+FunctionEnd
+
 Section "Axis-Evo"
   SetShellVarContext current
   Call RequireClosed
+  Call PrepareManifestRetirement
   StrCpy $5 1
   Call RetireFrontendFiles
   SetOutPath "$INSTDIR"
@@ -236,6 +264,14 @@ Section "Axis-Evo"
   !include "${INSTALL_FILES}"
   StrCpy $5 0
   Call RetireFrontendFiles
+  ClearErrors
+  ExecWait '"$PLUGINSDIR\AxisInstallRetirement.exe" retire "$INSTDIR" "$PLUGINSDIR\incoming-manifest.json" "$PLUGINSDIR\retired.txt" ""' $0
+  ${If} ${Errors}
+  ${OrIf} $0 != 0
+    Call ManifestRetirementFailed
+  ${EndIf}
+  SetOutPath "$INSTDIR\app"
+  File /oname=install-manifest.json "${INSTALL_MANIFEST}"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateDirectory "$SMPROGRAMS\Axis-Evo"
   CreateShortCut "$SMPROGRAMS\Axis-Evo\Axis-Evo.lnk" "$INSTDIR\Axis-Evo.exe"

@@ -14,6 +14,28 @@ class AgentFileResponse:
     download_name: str | None = None
 
 
+def read_update(updater):
+    if updater is None:
+        from .release_meta import RELEASE
+        return {'enabled':False,'currentVersion':RELEASE['version'],'available':False,'downloaded':False,
+                'pending':False,'release':None}
+    return updater.status()
+
+
+def mutate_update(service,updater,tail,body):
+    if updater is None:
+        raise ApiError('UPDATER_DESKTOP_REQUIRED','更新仅在 Windows 桌面启动器中可用。',409)
+    if tail not in (['check'],['download'],['apply']) or body != {}:
+        raise ApiError('UPDATER_REQUEST_INVALID','更新操作无效。',400)
+    action = tail[0]
+    if action != 'apply':
+        return updater.perform(action)
+    with service._lock:
+        if service._active:
+            raise ApiError('UPDATER_AGENT_BUSY','请等待当前任务结束后再更新。',409)
+        return updater.perform(action)
+
+
 def _read_fields(tail):
     if len(tail) == 3 and tail[0] == 'conversations' and tail[2] == 'summary':
         return {'sinceSeq'}

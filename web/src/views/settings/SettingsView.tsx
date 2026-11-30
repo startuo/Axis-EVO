@@ -17,10 +17,11 @@ import { ProfilesSection } from './sections/ProfilesSection';
 import { WorkspaceSection } from './sections/WorkspaceSection';
 import { WorkspaceExecutionSection } from './sections/WorkspaceExecutionSection';
 import { WorkspaceSourcesSection } from './sections/WorkspaceSourcesSection';
+import { UpdatesSection } from './sections/UpdatesSection';
 import { useSettingsData } from './useSettingsData';
 import './settings.css';
 
-type SectionId = 'guide' | 'workspace' | 'sources' | 'execution' | 'profiles' | 'mcp' | 'permissions' | 'evolution' | 'preferences';
+type SectionId = 'guide' | 'workspace' | 'sources' | 'execution' | 'profiles' | 'mcp' | 'permissions' | 'evolution' | 'preferences' | 'updates';
 
 const NAV: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'guide', label: '引导', icon: Compass },
@@ -32,6 +33,7 @@ const NAV: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'permissions', label: '权限', icon: Shield },
   { id: 'evolution', label: 'Skill 进化策略', icon: Sparkles },
   { id: 'preferences', label: '偏好', icon: SlidersHorizontal },
+  { id: 'updates', label: '版本与更新', icon: Shield },
 ];
 
 export function SettingsView({ profiles, section, onNavigateSection }: {
@@ -46,7 +48,7 @@ export function SettingsView({ profiles, section, onNavigateSection }: {
   const showMcp = import.meta.env.MODE === 'test' && !pythonRuntime;
 
   const availableNav = NAV.filter((item) => (item.id !== 'mcp' || showMcp)
-    && (!['sources', 'execution'].includes(item.id) || pythonRuntime));
+    && (!['sources', 'execution', 'updates'].includes(item.id) || pythonRuntime));
   const selected = section ?? standaloneSection;
   const active = availableNav.find((item) => item.id === selected)?.id
     ?? (!loading && workspaces.length === 0 && profiles.length === 0 ? 'guide' : 'workspace');
@@ -114,6 +116,7 @@ export function SettingsView({ profiles, section, onNavigateSection }: {
                   request={request} pythonWorkspaces={pythonRuntime ? workspaces : undefined} />}
                 {active === 'preferences' && <PreferencesSection settings={settings} updateSettings={updateSettings}
                   pythonRuntime={pythonRuntime} />}
+                {active === 'updates' && <UpdatesSection request={request} />}
               </motion.div>
             </AnimatePresence>
           )}

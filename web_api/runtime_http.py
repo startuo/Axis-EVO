@@ -17,9 +17,10 @@ class RuntimeServer(WorkbenchServer):
     request_queue_size = 32
 
     def __init__(self, address, facade, runtime, *, web_root=None, allowed_origins=(), sessions=None,
-                 bound_socket=None, credential_manager=None, legacy_runtime=False):
+                 bound_socket=None, credential_manager=None, legacy_runtime=False, desktop_updater=None):
         self.runtime = runtime
         self.credential_manager = credential_manager
+        self.desktop_updater = desktop_updater
         self.sessions = sessions or RuntimeSessions()
         self._read_slots = threading.BoundedSemaphore(8)
         self._write_slots = threading.BoundedSemaphore(4)
@@ -194,6 +195,10 @@ class RuntimeHandler(WorkbenchHandler):
         if tail is not None:
             from .agent_http import read
             self._authenticated()
+            if tail == ['updates']:
+                from .agent_http import read_update
+                self._query(query,set())
+                return read_update(self.server.desktop_updater)
             return read(self.server.agent, tail, query)
         self._query(query, set())
         if path == "/api/runtime/capabilities":
@@ -371,7 +376,13 @@ class RuntimeHandler(WorkbenchHandler):
                 return
             runtime, parts = self.server.runtime, path.strip("/").split("/")
             status = 200
-            if agent is not None:
+            updater = self.server.desktop_updater
+            if updater and updater.pending:
+                raise ApiError('UPDATER_APPLY_PENDING','更新已准备重启。',409)
+            if agent is not None and agent[:1] == ['updates']:
+                from .agent_http import mutate_update
+                result = mutate_update(self.server.agent,updater,agent[1:],body)
+            elif agent is not None:
                 from .agent_http import mutate
                 result = mutate(self.server.agent, agent, body)
                 status = 202 if agent == ['turns'] else 200
@@ -486,7 +497,13 @@ class RuntimeHandler(WorkbenchHandler):
                 status = 202
             else:
                 raise ApiError("ROUTE_NOT_FOUND", "The mutation route does not exist.", 404)
-            self._json(status, runtime_envelope(result))
+            if agent == ['updates','apply']:
+                try:
+                    self._json(status, runtime_envelope(result))
+                finally:
+                    updater.handoff()
+            else:
+                self._json(status, runtime_envelope(result))
         except ApiError as error:
             self._drain_rejected_body()
             self._json(error.status, {"error": {"code": error.code, "message": error.message}})
