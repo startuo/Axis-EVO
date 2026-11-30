@@ -19,6 +19,7 @@ export function workspaceFrom(value: unknown): Workspace {
   return { id: text(row.id), name: text(row.name), path: text(row.path),
     mode: policy.writeMode === 'read' ? 'read-only' : 'workspace-write', authorizedAt: text(row.createdAt),
     evolutionPolicy: evolution === 'off' || evolution === 'observe' || evolution === 'auto' ? evolution : undefined,
+    memoryMode: policy.memoryMode === 'disabled' ? 'disabled' : 'enabled',
     verifierMode: verifierMode.safeParse(policy.verifierMode).data };
 }
 

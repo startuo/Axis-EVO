@@ -106,6 +106,7 @@ export const workspace = z.object({
   mode: permissionMode,
   authorizedAt: z.string(),
   evolutionPolicy: z.enum(['off', 'observe', 'auto']).optional(),
+  memoryMode: z.enum(['enabled','disabled']).optional(),
   verifierMode: verifierMode.optional(),
 });
 export type Workspace = z.infer<typeof workspace>;
@@ -156,7 +157,7 @@ export const planStep = z.object({
 export type PlanStep = z.infer<typeof planStep>;
 
 /** One durable, append-only fact in a session transcript. */
-export const agentCommand = z.enum(['plan', 'goal', 'review', 'compact']);
+export const agentCommand = z.enum(['plan', 'goal', 'review', 'compact', 'remember', 'forget', 'memory']);
 export const imageMediaType = z.enum(['image/png', 'image/jpeg', 'image/webp']);
 export const turnImage = z.object({
   turnId: z.string().regex(/^turn_[A-Za-z0-9_-]{8,80}$/), sha256: z.string().regex(/^[a-f0-9]{64}$/),

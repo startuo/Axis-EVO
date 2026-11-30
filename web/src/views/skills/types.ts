@@ -78,6 +78,7 @@ export interface SkillListResult {
   versions: SkillVersionInfo[];
   evidence: Record<string, EvolutionEvidenceSummary>;
   policy: 'off' | 'observe' | 'auto';
+  pitfallSignals?: Array<{ memoryId: string; title: string; role: 'READ_ONLY_CANDIDATE_SIGNAL' }>;
   cycles?: ProductEvolutionCycle[];
 }
 

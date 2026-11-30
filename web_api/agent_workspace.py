@@ -120,7 +120,7 @@ class AgentWorkspaces:
     def settings(self, workspace_id, body):
         current = self.get(workspace_id)['policy']
         required = {'writeMode','evolutionMode','style'}
-        options = {'stallReadSteps','verifierMode'}
+        options = {'stallReadSteps','verifierMode','memoryMode'}
         if (type(body) is not dict or not required <= body.keys() <= required | options
                 or body['writeMode'] not in ('read','write') or body['evolutionMode'] not in ('off','observe','auto')
                 or body['style'] not in ('concise','balanced','detailed')):
@@ -129,6 +129,8 @@ class AgentWorkspaces:
             fail('WORKSPACE_POLICY_INVALID', '只读停滞窗口须为4至16步。')
         if 'verifierMode' in body and body['verifierMode'] not in ('off','on_delivery','always'):
             fail('WORKSPACE_POLICY_INVALID', '独立验证模式无效。')
+        if 'memoryMode' in body and body['memoryMode'] not in ('enabled','disabled'):
+            fail('WORKSPACE_POLICY_INVALID','记忆模式无效。')
         self.store.append('workspace_settings', current | body, workspace_id)
         return self.get(workspace_id)
 

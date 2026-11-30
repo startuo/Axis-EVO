@@ -229,7 +229,7 @@ export function Composer(props: ComposerProps) {
   };
 
   const selectCommand = (name: AgentCommand) => {
-    const completion = `/${name}${name === 'compact' ? '' : ' '}`;
+    const completion = `/${name}${name === 'compact' || name === 'memory' ? '' : ' '}`;
     setDismissedCommand(completion);
     updateDraft({ text: completion, attachments });
     taRef.current?.focus();

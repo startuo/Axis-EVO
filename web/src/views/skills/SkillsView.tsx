@@ -53,6 +53,7 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
   const [cycles, setCycles] = useState<ProductEvolutionCycle[]>([]);
   const [evidence, setEvidence] = useState<Record<string, EvolutionEvidenceSummary>>({});
   const [policy, setPolicy] = useState<'off' | 'observe' | 'auto'>('observe');
+  const [pitfallSignals, setPitfallSignals] = useState<NonNullable<SkillListResult['pitfallSignals']>>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [workspaceChoice, setWorkspaceChoice] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -77,6 +78,7 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
       setCycles(result.cycles ?? []);
       setEvidence(result?.evidence ?? {});
       if (result?.policy) setPolicy(result.policy);
+      setPitfallSignals(result?.pitfallSignals ?? []);
       setError(null);
     } catch (e) {
       if (seq === reloadNumber.current) setError(e instanceof Error ? e.message : String(e));
@@ -180,6 +182,11 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
         <div className="sk-title-block">
           <h1 className="sk-title">技能库</h1>
           <p className="sk-subtitle">技能版本、进化证据和 Edge 浏览器绑定</p>
+          {!!pitfallSignals.length && (
+            <p className="sk-subtitle" title={pitfallSignals.map(signal => signal.title).join('、')}>
+              {pitfallSignals.length} 条重复避坑信号供只读参考
+            </p>
+          )}
         </div>
         <div className="sk-header-actions">
           {workspaces.length > 1 && (

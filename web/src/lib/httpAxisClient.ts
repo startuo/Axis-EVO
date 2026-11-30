@@ -179,6 +179,12 @@ export class HttpAxisClient implements AxisClient {
         return this.updateWorkspace(await this.post(`${workspaceRoute(wid)}/settings`,
           { ...policy, verifierMode: params.mode }));
       }
+      case 'workspace.setMemoryMode': {
+        const wid = text(params.workspaceId);
+        const policy = await this.workspacePolicy(wid);
+        return this.updateWorkspace(await this.post(`${workspaceRoute(wid)}/settings`,
+          { ...policy, memoryMode: params.mode }));
+      }
       case 'profile.list':
         return this.assignProfiles((await this.get(PROVIDERS)).profiles);
       case 'profile.save':
@@ -307,6 +313,16 @@ export class HttpAxisClient implements AxisClient {
         return this.get(`${AGENT}/artifacts/${enc(text(params.artifactId))}`);
       case 'event.read':
         return this.get(`${AGENT}/events/${enc(text(params.eventId))}`);
+      case 'memory.list':
+        return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/memory`,
+          params, ['scope','category','status']));
+      case 'memory.snapshot':
+        return this.get(`${AGENT}/conversations/${enc(text(params.sessionId))}/memory-snapshot`);
+      case 'memory.add':
+        return this.post(`${workspaceRoute(text(params.workspaceId))}/memory`, object(params.item));
+      case 'memory.confirm': case 'memory.reject': case 'memory.policy': case 'memory.forget':
+        return this.post(`${workspaceRoute(text(params.workspaceId))}/memory/${enc(text(params.memoryId))}/${method.slice(7)}`,
+          object(params.changes));
       case 'skill.list':
         return this.listSkills(params);
       case 'skill.versions':
@@ -585,7 +601,8 @@ export class HttpAxisClient implements AxisClient {
     const wid = this.chooseWorkspace(params);
     const value = await this.get(`${workspaceRoute(wid)}/skills`);
     return { skills: array(value.skills).map((entry) => skillFrom(entry, wid)), cycles: array(value.cycles),
-      evolutions: [], versions: [], evidence: {}, policy: text(object(value.policy).mode).toLowerCase() };
+      evolutions: [], versions: [], evidence: {}, policy: text(object(value.policy).mode).toLowerCase(),
+      pitfallSignals: array(value.pitfallSignals) };
   }
 
   private async setSkillPolicy(params: RecordValue): Promise<RecordValue> {

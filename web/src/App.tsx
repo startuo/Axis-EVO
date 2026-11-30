@@ -35,6 +35,7 @@ import './styles/chat.css';
 const SIDEBAR_COLLAPSED_KEY = 'axis.sidebar.collapsed.v1';
 const SettingsView = lazy(() => import('./views/settings/SettingsView').then(module => ({ default: module.SettingsView })));
 const SkillsView = lazy(() => import('./views/skills/SkillsView').then(module => ({ default: module.SkillsView })));
+const MemoryView = lazy(() => import('./views/memory/MemoryView'));
 const AgentsView = import.meta.env.MODE === 'test'
   ? lazy(() => import('./views/agents/AgentsView').then(module => ({ default: module.AgentsView })))
   : null;
@@ -266,6 +267,7 @@ function Shell() {
             )}
             <Suspense fallback={<div className="empty-card" role="status">正在加载页面…</div>}>
               {route === 'skills' && <SkillsView workspaces={workspaces} />}
+              {route === 'memory' && <MemoryView workspaces={workspaces} sessions={allSessions} currentSession={threadSession} />}
               {route === 'agents' && AgentsView && <AgentsView />}
               {route === 'settings' && (
                 <SettingsView profiles={profiles} section={section} onNavigateSection={(id) => navigate('settings', id)} />

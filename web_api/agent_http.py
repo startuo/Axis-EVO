@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from pathlib import PurePosixPath
 from .app import WorkbenchHandler
 from .agent_documents import MAX_DOCUMENT_BYTES, RAW_MIME, checked_raw_type, read_preview
+from .agent_memory import memory_errors
 from .schemas import ApiError
 
 
@@ -32,6 +33,8 @@ def _read_fields(tail):
             return {'base'}
         if suffix == ['git', 'log']:
             return {'limit'}
+        if suffix == ['memory']:
+            return {'status','category','scope'}
     if tail == ['browser', 'tabs']:
         return {'instanceId'}
     return set()
@@ -47,6 +50,14 @@ def read(service,tail,raw_query=''):
     if len(tail)==3 and tail[0]=='conversations' and tail[2]=='summary':
         cursor = WorkbenchHandler._integer(values, 'sinceSeq', 0, 0, 999_999_999)
         return service.conversation_summary(tail[1], cursor)
+    if len(tail)==3 and tail[0]=='conversations' and tail[2]=='memory-snapshot':
+        cid = tail[1]
+        record = service.store.get(cid,'conversation')
+        wid = record['workspaceId']
+        if service.workspaces.get(wid).get('internalEvaluation'):
+            raise ApiError('AGENT_RECORD_MISSING','工程会话不存在。',404)
+        with memory_errors():
+            return {'snapshot':service.memory.snapshot(wid,cid),'workspaceId':wid}
     if len(tail)==2 and tail[0]=='artifacts':
         return service.artifact_by_id(tail[1])
     if len(tail)==3 and tail[0]=='artifacts' and tail[2]=='download':
@@ -72,6 +83,11 @@ def read(service,tail,raw_query=''):
     if len(tail)>=3 and tail[0]=='workspaces':
         wid=tail[1]
         workspace=service.workspaces.get(wid)
+        if tail[2:] == ['memory']:
+            if workspace.get('internalEvaluation'):
+                raise ApiError('AGENT_RECORD_MISSING','工程记录不存在。',404)
+            with memory_errors():
+                return service.memory.list(wid,**params)
         if tail[2:] in (['files','preview'], ['files','raw']) and workspace.get('internalEvaluation'):
             raise ApiError('AGENT_RECORD_MISSING','工程记录不存在。',404)
         if tail[2:]==['files','preview']:
@@ -90,8 +106,11 @@ def read(service,tail,raw_query=''):
             return service.conversations(wid)
         if tail[2:]==['skills']:
             evolution = service.evolution
+            with memory_errors():
+                signals = (service.memory.find_repeated_pitfall_signals(wid)
+                           if service.memory.path.exists() and not workspace.get('internalEvaluation') else [])
             return {'skills': evolution.list_skills(wid), 'cycles': evolution.list_cycles(wid),
-                    'policy': evolution.get_policy(wid)}
+                    'policy': evolution.get_policy(wid), 'pitfallSignals':signals}
         if len(tail) == 5 and tail[2] == 'skills' and tail[4] == 'versions':
             return service.evolution.list_versions(wid, tail[3])
         if tail[2:]==['files']:
@@ -131,7 +150,12 @@ def mutate(service,tail,body):
             return service.resolve_stall(tail[1],body)
     if len(tail)>=3 and tail[0]=='workspaces':
         wid=tail[1]
-        service.workspaces.get(wid)
+        workspace=service.workspaces.get(wid)
+        if tail[2] == 'memory':
+            if workspace.get('internalEvaluation'):
+                raise ApiError('AGENT_RECORD_MISSING','工程记录不存在。',404)
+            with service._lock, memory_errors():
+                return _mutate_memory(service.memory,wid,tail[3:],body)
         if tail[2:]==['settings']:
             return service.settings(wid,body)
         if tail[2:]==['execution']:
@@ -163,3 +187,27 @@ def mutate(service,tail,body):
                 service.workspaces.settings(wid,{**current,'evolutionMode':body['mode'].lower()})
                 return result
     raise ApiError('ROUTE_NOT_FOUND','Agent 操作不存在。',404)
+
+
+def _mutate_memory(store, wid, suffix, body):
+    if type(body) is not dict:
+        raise ApiError('MEMORY_INPUT_INVALID','记忆写入字段无效。')
+    if not suffix:
+        accepted = {'content':'content','title':'title','summary':'summary','category':'category',
+            'scope':'scope','conflictKey':'conflict_key','evidenceRefs':'evidence_refs',
+            'allowL0Injection':'allow_l0_injection','allowToolRetrieval':'allow_tool_retrieval',
+            'allowVaultExport':'allow_vault_export'}
+        if 'content' not in body or not body.keys() <= accepted.keys():
+            raise ApiError('MEMORY_INPUT_INVALID','记忆写入字段无效。')
+        return store.remember(wid,source='user_ui',**{accepted[key]:value for key,value in body.items()})
+    if len(suffix) == 2:
+        mid, action = suffix
+        if action == 'policy':
+            return store.policy(wid,mid,body)
+        if action == 'forget' and body.keys() <= {'reason'}:
+            return store.forget(wid,mid,body.get('reason','USER_FORGOT'))
+        if action == 'confirm' and not body:
+            return store.confirm(wid,mid)
+        if action == 'reject' and not body:
+            return store.reject(wid,mid)
+    raise ApiError('ROUTE_NOT_FOUND','记忆操作不存在。',404)

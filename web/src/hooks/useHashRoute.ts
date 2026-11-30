@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 
-export const ROUTES = ['work', 'skills', 'agents', 'settings'] as const;
+export const ROUTES = ['work', 'skills', 'memory', 'agents', 'settings'] as const;
 export type Route = (typeof ROUTES)[number];
 
 function hashSegments(hash: string): string[] {

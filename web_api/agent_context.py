@@ -9,6 +9,7 @@ import re
 from .agent_store import canonical, digest
 from .agent_metrics import context_window
 from .agent_images import history_image_note
+from .agent_memory import MEMORY_COMMANDS, HOST_ONLY_COMMANDS, memory_enabled, replay
 from .schemas import ApiError, strict_json
 
 MAX_HISTORY_TURNS = 64
@@ -20,7 +21,8 @@ MODEL_PROJECT_OVERVIEW_BYTES = 4800
 CONTINUATION_SOURCE_BYTES = 8192
 HOST_POLICY_PREFIX = 'Host context: '
 _TERMINAL_COLOR = re.compile(r'\x1b\[[0-9;]*m')
-_HOST_MESSAGE_FIELDS = {'_continuationSource', '_fixedCheckReport', '_contextPolicy', '_explicitCompactFacts'}
+_HOST_MESSAGE_FIELDS = {'_continuationSource', '_fixedCheckReport', '_contextPolicy', '_explicitCompactFacts',
+                        '_memorySnapshot', '_memoryDelta', '_memorySnapshotId'}
 _TOOL_RESULT_EVIDENCE_FIELDS = {'callId', 'intentId', 'executionId', 'hostDurationMs'}
 
 
@@ -78,7 +80,7 @@ def conversation_history(service, cid, *, continued=None, profile=None):
     current_continuations = {}
     for prior in earlier:
         payload = prior['payload']
-        if payload.get('command') != 'compact':
+        if payload.get('command') not in HOST_ONLY_COMMANDS:
             input_bytes += len(payload['prompt'].encode('utf-8'))
         saved = prior['id'] in checkpoint_turns
         rows = list(service.store.iter_records('agent_feedback' if saved else None, parent_id=prior['id']))
@@ -122,7 +124,7 @@ def conversation_history(service, cid, *, continued=None, profile=None):
             '本会话原始要求和反馈超过80KiB上下文预算；请新建会话并明确带入仍需遵守的要求。旧记录已保留。', 409)
     if continued:
         messages.extend(continuation_context(service, continued))
-    return messages
+    return replay(service,workspace['id'],messages,memory_enabled(workspace))
 
 
 def continuation_context(service, continued):
@@ -169,9 +171,14 @@ def continuation_context(service, continued):
 
 
 def _historical_turn(turn, rows, used_calls, material_current):
+    if turn['payload'].get('command') in MEMORY_COMMANDS:
+        return [row['payload']['message'] for row in rows if row['kind'] == 'memory_delta'] if material_current else []
     context = [{**r['payload']['message'], '_contextPolicy':True}
         for r in rows if r['kind'] == 'context_policy' and not r['payload'].get('reusedFromPrefix')]
     messages = context if material_current else []
+    if material_current:
+        messages.extend(row['payload']['message'] for row in rows
+                        if row['kind']=='memory_l0_bound' and row['payload']['message'])
     if turn['payload'].get('command') != 'compact':
         messages.append({'role':'user', 'content':turn['payload']['prompt']})
     if material_current and (images := turn['payload'].get('images')):

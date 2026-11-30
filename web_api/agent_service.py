@@ -22,6 +22,9 @@ from .agent_documents import MAX_DOCUMENT_BYTES
 from .agent_images import image_capable, image_context_reserve, load_image, parse_images, store_images
 from .agent_workspace import DOCUMENT_SUFFIXES
 from .agent_commands import COMMAND_GUIDANCE, READ_ONLY_COMMANDS, tool_allowed, turn_command
+from .agent_memory import (HOST_ONLY_COMMANDS, MEMORY_COMMANDS, MEMORY_TOOLS, bind_snapshot,
+                           checked_memory_prompt, memory_enabled, memory_errors, replay, run_command)
+from .memory import MemoryStore
 from .agent_evolution import AgentEvolution
 from .agent_provider_worker import complete_isolated
 from .agent_context import (
@@ -46,6 +49,7 @@ SUMMARY_KINDS = (
     'started', 'terminal', 'assistant', 'model_usage', 'model_not_dispatched',
     'tool_intent', 'tool_result', 'tool_execution', 'artifact', 'file_operation',
     'task_plan', 'host_delivery_check', 'post_edit_hook', 'circuit_breaker', 'context_checkpoint',
+    'memory_command', 'memory_l0_bound',
     'task_contract', 'task_contract_result', 'contract_budget_warning', 'contract_budget_stop', 'stall_detected',
     'stall_resolution', 'fresh_verification', 'fresh_verifier_usage',
 )
@@ -93,6 +97,7 @@ class AgentService:
         self._active={}
         self._deadlines={}
         self._prefix_probe=PrefixProbe()
+        self.memory=MemoryStore(runtime.config.data_dir)
         self._completion=completion or complete_isolated
         self._verification_completion=verification_completion or complete_isolated
         self.evolution=AgentEvolution(self.store,runtime.providers,runtime.config.data_dir,self.turn,
@@ -122,6 +127,9 @@ class AgentService:
     def settings(self,wid,body):
         with self._lock:
             result=self.workspaces.settings(wid,body)
+            if body.get('memoryMode') == 'disabled':
+                with memory_errors():
+                    self.memory.invalidate_workspace(wid)
             policy=self.evolution.get_policy(wid)
             # Keep UI mode and the actual evolution authority on one value.
             policy={k:policy[k] for k in ('mode','revisionProfileId','revisionProfileRevision','reviewerProfileId','reviewerProfileRevision')}
@@ -430,6 +438,10 @@ class AgentService:
         tid='turn_'+request
         prompt=bounded_text(body['prompt'],12000)
         command=turn_command(prompt)
+        if command in MEMORY_COMMANDS:
+            checked_memory_prompt(prompt)
+            if evaluation or body.keys() & {'attachments','browserBindingId','continueFrom','taskContract'}:
+                fail('MEMORY_COMMAND_SCOPE','记忆命令只处理其明确参数，不能附加其他执行请求。')
         self.runtime.providers.check_text(prompt)
         request_sha=digest(body)
         with self._lock:
@@ -457,7 +469,7 @@ class AgentService:
                     fail('PROVIDER_VISION_UNSUPPORTED', '所选端点和模型未启用视觉输入，请切换支持图片的 Provider。', 422)
                 for image, _ in checked_images:
                     self.runtime.providers.check_text(image['name'])
-            if command != 'compact':
+            if command not in HOST_ONLY_COMMANDS:
                 self.runtime.providers.adapter(profile,'agent_'+uuid4().hex)  # admission only, no request
             self.workspaces.resolver(wid)
             policy = self.execution.policy(wid)
@@ -478,7 +490,7 @@ class AgentService:
                 prior_contract = parent['payload'].get('taskContract')
                 if prior_contract and prior_contract['origin'] == 'explicit':
                     inherited = parent['payload']
-            if not evaluation and command != 'compact':
+            if not evaluation and command not in HOST_ONLY_COMMANDS:
                 override = body.get('taskContract', {})
                 if inherited and 'taskContract' not in body:
                     definition, protected = inherited['taskContract'], inherited['contractProtectedFiles']
@@ -557,8 +569,13 @@ class AgentService:
         return conversation_history(self,cid,continued=continued,profile=profile)
 
     def _messages(self,turn):
-        workspace=self.workspaces.get(turn['workspaceId'])
+        wid=turn['workspaceId']
+        workspace=self.workspaces.get(wid)
         history=turn['payload'].get('contextMessages',[])
+        evaluation = turn['payload'].get('evaluation')
+        enabled = memory_enabled(workspace,evaluation)
+        history_wid = self.store.get(evaluation['sourceTurnId'],'turn')['workspaceId'] if evaluation else wid
+        history = replay(self,history_wid,history,enabled)
         context={'workspace':workspace['name'],'policy':workspace['policy'],
             'execution':self.execution.public_policy(turn['workspaceId']),
             'snapshotRule':'This Host context supersedes all earlier Host context snapshots.',
@@ -580,6 +597,8 @@ class AgentService:
         messages=[{'role':'system','content':SYSTEM}, *history]
         if not reuse_policy:
             messages.append(policy_message)
+        if enabled and (snapshot := bind_snapshot(self,turn,history)):
+            messages.append(snapshot)
         messages.append(user_message)
         if turn['payload'].get('forcedSkill'):
             skill=turn['payload']['forcedSkill']
@@ -613,7 +632,23 @@ class AgentService:
         command = turn['payload'].get('command')
         plan_reminded = False
         try:
-            self.store.append('started', {'execution':'HOST_COMPACT' if command == 'compact' else 'NATIVE_TOOLS'}, wid, tid)
+            execution = 'HOST_MEMORY' if command in MEMORY_COMMANDS else 'HOST_COMPACT' if command == 'compact' else 'NATIVE_TOOLS'
+            self.store.append('started', {'execution':execution}, wid, tid)
+            if command in MEMORY_COMMANDS:
+                with self._lock:
+                    if self._cancelled(turn):
+                        self._finish_cancelled(turn)
+                        return
+                    if self.workspaces.get(wid)['revision'] != turn['payload']['workspaceRevision']:
+                        self._finish(turn,'BLOCKED','WORKSPACE_POLICY_CHANGED')
+                        return
+                    receipt, delta = run_command(self,turn)
+                    self.store.append('memory_command',{'command':command,**receipt},wid,tid)
+                    if delta:
+                        self.store.append('memory_delta',{'message':delta},wid,tid)
+                    self._finish(turn,'COMPLETED',answer=canonical(receipt),
+                                 basis='HOST_MEMORY_'+command.upper())
+                return
             if command == 'compact':
                 with self._lock:
                     if self._cancelled(turn):
@@ -638,6 +673,10 @@ class AgentService:
                     'Host task contract. Only the host verifies delivery; use the fixed check names as evidence requirements.\n'
                     + canonical(contract)})
             catalog=self.tools.catalog()
+            workspace = self.workspaces.get(wid)
+            enabled = memory_enabled(workspace,evaluation)
+            if not enabled:
+                catalog = [tool for tool in catalog if tool['function']['name'] not in MEMORY_TOOLS]
             if evaluation:
                 catalog=[tool for tool in catalog if tool['function']['name'] not in
                     ('find_skills','use_skill','browser_read','browser_snapshot')]
@@ -653,6 +692,10 @@ class AgentService:
                     return
                 if evaluation:
                     self.evolution.reserve_request(evaluation['cycleId'])
+                sanitized = replay(self,wid,messages,enabled)
+                if sanitized != messages:
+                    messages = sanitized
+                    context_epoch = {}
                 provider_messages,checkpoint=bounded_context(messages,catalog,
                     local_gateway=turn['payload']['profile'].get('protocol')=='local-gateway',
                     context_limit=turn['payload']['profile'].get('contextWindow'), epoch=context_epoch,
@@ -1071,6 +1114,8 @@ class AgentService:
                 if not tool_allowed(command, name) or command in READ_ONLY_COMMANDS and mutating:
                     fail('AGENT_COMMAND_READ_ONLY', '本轮是只读模式，发起普通任务后才可执行变更。', 403)
                 self.tools.validate(name,args)
+                if name in MEMORY_TOOLS and not memory_enabled(self.workspaces.get(wid),turn['payload'].get('evaluation')):
+                    fail('MEMORY_ACCESS_DENIED','当前回合未授权记忆工具。',403)
                 if turn['payload'].get('evaluation') and name in ('find_skills','use_skill','browser_read','browser_snapshot'):
                     fail('EVALUATION_TOOL_DENIED','隔离评价只使用固定 Skill 和已捕获材料。',403)
                 if mutating:

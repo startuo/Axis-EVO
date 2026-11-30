@@ -8,7 +8,7 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
-  Bot, ChevronDown, Folder, LoaderCircle, Moon, PanelLeftClose, PanelLeftOpen,
+  BookOpen, Bot, ChevronDown, Folder, LoaderCircle, Moon, PanelLeftClose, PanelLeftOpen,
   Pin, PinOff, Search, Settings, Sparkles, SquarePen, Sun,
 } from 'lucide-react';
 import type { Session, Task, Workspace } from '@axis/protocol';
@@ -279,6 +279,15 @@ export function Sidebar({
             )}
             <Sparkles size={15} aria-hidden />
             {!collapsed && <span>技能</span>}
+          </button>
+        </RailTip>
+        <RailTip enabled={collapsed} label="记忆">
+          <button className={`sb-nav-item${route === 'memory' ? ' active' : ''}`} aria-label="记忆"
+            aria-current={route === 'memory' ? 'page' : undefined} onClick={() => navigate('memory')}>
+            {route === 'memory' && <motion.span layoutId="sb-nav-pill" className="sb-nav-pill"
+              aria-hidden="true" transition={pillTransition} />}
+            <BookOpen size={15} aria-hidden />
+            {!collapsed && <span>记忆</span>}
           </button>
         </RailTip>
         {import.meta.env.MODE === 'test' && <RailTip enabled={collapsed} label="代理">
