@@ -7,7 +7,7 @@ SetCompressor /SOLID lzma
 !include "FileFunc.nsh"
 
 !define APP "Axis-Evo"
-!define RELEASE "0.1.0 Preview M8"
+!define RELEASE "0.1.0 Preview M9.5"
 !define CURRENT_WINDOW "Axis-Evo ${RELEASE}"
 !define UNINSTALL_KEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\AxisEvoPreview"
 
@@ -15,11 +15,11 @@ Name "${APP} ${RELEASE}"
 OutFile "${OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\Axis-Evo"
 InstallDirRegKey HKCU "${UNINSTALL_KEY}" "InstallLocation"
-VIProductVersion "0.1.0.80"
+VIProductVersion "0.1.0.95"
 VIAddVersionKey /LANG=1033 "ProductName" "${APP}"
 VIAddVersionKey /LANG=1033 "CompanyName" "Axis-Evo"
 VIAddVersionKey /LANG=1033 "FileDescription" "Axis-Evo Windows Preview Setup"
-VIAddVersionKey /LANG=1033 "FileVersion" "0.1.0.80"
+VIAddVersionKey /LANG=1033 "FileVersion" "0.1.0.95"
 VIAddVersionKey /LANG=1033 "ProductVersion" "${RELEASE}"
 VIAddVersionKey /LANG=1033 "LegalCopyright" "Axis-Evo"
 
@@ -48,6 +48,9 @@ FunctionEnd
 
 !macro RequireAxisClosed errorText
   FindWindow $0 "" "${CURRENT_WINDOW}"
+  ${If} $0 = 0
+    FindWindow $0 "" "Axis-Evo 0.1.0 Preview M8"
+  ${EndIf}
   ${If} $0 = 0
     FindWindow $0 "" "Axis-Evo 0.1.0 Preview - M7.1"
   ${EndIf}
@@ -114,6 +117,7 @@ Function RetireFrontendFiles
   ${If} $4 S!= "0.1.0 Preview M6.1"
   ${AndIf} $4 S!= "0.1.0 Preview M7"
   ${AndIf} $4 S!= "0.1.0 Preview M7.1"
+  ${AndIf} $4 S!= "0.1.0 Preview M8"
     Return
   ${EndIf}
   ReadRegStr $0 HKCU "${UNINSTALL_KEY}" "InstallLocation"
@@ -185,7 +189,7 @@ Function RetireFrontendFiles
     !insertmacro DeleteRetiredWebFile "assets\lock-keyhole-B3N-eJXh.js"
     !insertmacro DeleteRetiredWebFile "axis-dark.png"
     !insertmacro DeleteRetiredWebFile "axis-light.png"
-  ${Else}
+  ${ElseIf} $4 S== "0.1.0 Preview M7.1"
     !insertmacro DeleteRetiredWebFile "assets\index-DH1kga7r.css"
     !insertmacro DeleteRetiredWebFile "assets\index-ur4xkXQS.js"
     !insertmacro DeleteRetiredWebFile "assets\lock-keyhole-0G55GVTL.js"
@@ -201,6 +205,24 @@ Function RetireFrontendFiles
     !insertmacro DeleteRetiredWebFile "assets\SafeMarkdown-DjdsPEuM.css"
     !insertmacro DeleteRetiredWebFile "assets\SkillEvolutionWorkbench-BwrJPi9V.css"
     !insertmacro DeleteRetiredWebFile "assets\SkillEvolutionWorkbench-CjphS0wK.js"
+  ${Else}
+    !insertmacro DeleteRetiredWebFile "assets\OfficePreview-C4ybtoSu.css"
+    !insertmacro DeleteRetiredWebFile "assets\OfficePreview-Hno-_m58.js"
+    !insertmacro DeleteRetiredWebFile "assets\ResearchArchive-C4piG_Vv.css"
+    !insertmacro DeleteRetiredWebFile "assets\ResearchArchive-DMiIAl7t.js"
+    !insertmacro DeleteRetiredWebFile "assets\RuntimeEntry-B-KmFD_a.js"
+    !insertmacro DeleteRetiredWebFile "assets\RuntimeEntry-Dbjg1Ey2.css"
+    !insertmacro DeleteRetiredWebFile "assets\RuntimeProviders-BbGnIlew.js"
+    !insertmacro DeleteRetiredWebFile "assets\SafeMarkdown-CDK9PNbI.js"
+    !insertmacro DeleteRetiredWebFile "assets\SafeMarkdown-DjdsPEuM.css"
+    !insertmacro DeleteRetiredWebFile "assets\SkillEvolutionWorkbench-B2GIWjMX.js"
+    !insertmacro DeleteRetiredWebFile "assets\SkillEvolutionWorkbench-BwrJPi9V.css"
+    !insertmacro DeleteRetiredWebFile "assets\index-PnEUTgw6.js"
+    !insertmacro DeleteRetiredWebFile "assets\index-vEnM2Mnf.css"
+    !insertmacro DeleteRetiredWebFile "assets\lock-keyhole-BOltQL6Y.js"
+    !insertmacro DeleteRetiredWebFile "assets\markdown-C8CyPIKV.js"
+    !insertmacro DeleteRetiredWebFile "assets\motion-By4KJnVw.js"
+    !insertmacro DeleteRetiredWebFile "assets\rolldown-runtime-B0Z9INg1.js"
   ${EndIf}
 FunctionEnd
 
