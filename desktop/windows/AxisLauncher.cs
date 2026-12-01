@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -17,6 +18,7 @@ namespace AxisEvo.Desktop
             @"\AAXIS_READY (http://127\.0\.0\.1:([0-9]{1,5})/#/agent)\z");
         private static readonly Regex UpdateLine = new Regex(
             @"\AAXIS_APPLY_UPDATE ([a-f0-9]{64}) (Axis-Evo-[0-9]+\.[0-9]+\.[0-9]+-Preview-M[0-9]+(?:\.[0-9]+)?-Setup\.exe)\z");
+        private static readonly Regex HandoffName = new Regex(@"\Ahandoff-[0-9a-fA-F]{32}\.exe\z");
         private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AxisEvoPreview";
         private readonly string statePath;
         private readonly string feedUrl;
@@ -63,11 +65,43 @@ namespace AxisEvo.Desktop
                     MessageBox.Show("Axis-Evo 已在运行。请使用已有的启动窗口打开工作台。", "Axis-Evo");
                     return;
                 }
-                try { Application.Run(launcher); }
+                try
+                {
+                    CleanOldHandoffs(state);
+                    Application.Run(launcher);
+                }
                 finally { singleton.ReleaseMutex(); }
             }
             launcher.InstallDownloadedUpdate();
             launcher.Dispose();
+        }
+
+        private static void CleanOldHandoffs(string state)
+        {
+            string updates = Path.Combine(state, "updates");
+            try
+            {
+                var parents = new Stack<string>();
+                for (string part = updates; !String.IsNullOrEmpty(part); part = Path.GetDirectoryName(part))
+                    parents.Push(part);
+                foreach (string part in parents)
+                    if ((File.GetAttributes(part) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) != FileAttributes.Directory)
+                        return;
+
+                foreach (string path in Directory.EnumerateFiles(updates, "handoff-*.exe"))
+                {
+                    if (!HandoffName.IsMatch(Path.GetFileName(path))) continue;
+                    try
+                    {
+                        if ((File.GetAttributes(path) & (FileAttributes.Directory | FileAttributes.ReparsePoint)) == 0)
+                            File.Delete(path);
+                    }
+                    catch (IOException) { }
+                    catch (UnauthorizedAccessException) { }
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
         }
 
         private Launcher(string state, string[] args)

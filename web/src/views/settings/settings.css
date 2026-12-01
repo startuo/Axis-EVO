@@ -47,6 +47,7 @@
 .set-card-head .set-card-title { margin: 0; }
 .set-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; }
 .set-form-actions { display: flex; align-items: center; gap: 10px; margin-top: 14px; }
+.set-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .set-actions-top { margin-top: 0; }
 .set-dirty-note { color: var(--accent-warn); font-size: var(--fs-label); }
 

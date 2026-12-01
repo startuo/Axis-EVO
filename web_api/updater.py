@@ -192,7 +192,8 @@ class DesktopUpdater:
                     yield stream
             else:
                 self._validate_url(url,name)
-                opener = build_opener(ProxyHandler({}), _Redirect(lambda next_url:self._validate_url(next_url,name,redirect=True)))
+                redirect = _Redirect(lambda next_url:self._validate_url(next_url,name,redirect=True))
+                opener = build_opener(ProxyHandler({}), redirect) if self.local_origin else build_opener(redirect)
                 with opener.open(Request(url,headers={'User-Agent':'Axis-Evo-Updater/1','Accept-Encoding':'identity'}),timeout=15) as stream:
                     yield stream
         except (OSError, URLError) as error:
