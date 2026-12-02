@@ -1,0 +1,181 @@
+{
+  "generatedAt": "2026-12-02T08:55:09.000Z",
+  "m86Live": {
+    "ephemeralHitRates": [
+      0,
+      0.9592,
+      0.9707,
+      0.97
+    ],
+    "autoHitRates": [
+      0.906,
+      0.8804,
+      0.9499,
+      0.9245
+    ]
+  },
+  "m95Live": {
+    "providerRequests": 132,
+    "misleadingRejected": 5,
+    "sameModelJudge": true,
+    "results": {
+      "G0": {
+        "passed": 5,
+        "total": 14,
+        "heldOutPassed": 2,
+        "heldOutTotal": 4,
+        "priorPasses": 5,
+        "retainedPasses": 5,
+        "tokens": 0
+      },
+      "G1": {
+        "passed": 5,
+        "total": 14,
+        "heldOutPassed": 2,
+        "heldOutTotal": 4,
+        "priorPasses": 5,
+        "retainedPasses": 5,
+        "tokens": 142
+      },
+      "G2": {
+        "passed": 7,
+        "total": 14,
+        "heldOutPassed": 2,
+        "heldOutTotal": 4,
+        "priorPasses": 5,
+        "retainedPasses": 5,
+        "tokens": 943
+      },
+      "G3": {
+        "passed": 6,
+        "total": 14,
+        "heldOutPassed": 2,
+        "heldOutTotal": 4,
+        "priorPasses": 5,
+        "retainedPasses": 5,
+        "tokens": 142
+      }
+    },
+    "positionSwap": {
+      "comparable": 11,
+      "flips": 0
+    }
+  },
+  "m10Memory": {
+    "live": true,
+    "standard": {
+      "live": true,
+      "noiseItemsPerCorpus": 18,
+      "externalRequests": 345,
+      "offlineNetSavings": -317221,
+      "adversarial": {
+        "forgottenTextAbsent": true,
+        "resurrectionBlocked": true,
+        "workspacePreFilter": true
+      },
+      "arms": {
+        "G0": {
+          "passed": 0,
+          "total": 12,
+          "offlineInputTokens": 14187,
+          "offlinePrefixAverage": 1,
+          "providerPromptTokens": 9492,
+          "providerCacheHitRate": 0
+        },
+        "G1": {
+          "passed": 12,
+          "total": 12,
+          "offlineInputTokens": 51141,
+          "offlinePrefixAverage": 0.14527019601136879,
+          "providerPromptTokens": 33675,
+          "providerCacheHitRate": 0.27367483296213807
+        },
+        "G2": {
+          "passed": 7,
+          "total": 12,
+          "offlineInputTokens": 368362,
+          "offlinePrefixAverage": 1,
+          "providerPromptTokens": 227407,
+          "providerCacheHitRate": 0.7364944790617703
+        }
+      }
+    },
+    "medium": {
+      "live": true,
+      "noiseItemsPerCorpus": 78,
+      "externalRequests": 344,
+      "offlineNetSavings": 554300,
+      "adversarial": {
+        "forgottenTextAbsent": true,
+        "resurrectionBlocked": true,
+        "workspacePreFilter": true
+      },
+      "arms": {
+        "G0": {
+          "passed": 0,
+          "total": 12,
+          "offlineInputTokens": 14187,
+          "offlinePrefixAverage": 1,
+          "providerPromptTokens": 9492,
+          "providerCacheHitRate": 0
+        },
+        "G1": {
+          "passed": 12,
+          "total": 12,
+          "offlineInputTokens": 916941,
+          "offlinePrefixAverage": 0.007438631121981125,
+          "providerPromptTokens": 578859,
+          "providerCacheHitRate": 0.4955040864873829
+        },
+        "G2": {
+          "passed": 8,
+          "total": 12,
+          "offlineInputTokens": 362641,
+          "offlinePrefixAverage": 1,
+          "providerPromptTokens": 227475,
+          "providerCacheHitRate": 0.7486800747334872
+        }
+      }
+    }
+  },
+  "humanHabitLive": {
+    "live": true,
+    "trace": [
+      {
+        "step": "remember",
+        "completed": true,
+        "requests": 0,
+        "cacheHitRate": null,
+        "invalidatedSnapshots": null
+      },
+      {
+        "step": "recall",
+        "completed": true,
+        "requests": 5,
+        "cacheHitRate": 0.9422,
+        "invalidatedSnapshots": null
+      },
+      {
+        "step": "forget",
+        "completed": true,
+        "requests": 0,
+        "cacheHitRate": null,
+        "invalidatedSnapshots": 2
+      },
+      {
+        "step": "recheck",
+        "completed": true,
+        "requests": 9,
+        "cacheHitRate": 0.9487,
+        "invalidatedSnapshots": null
+      }
+    ],
+    "checks": {
+      "crossSessionRecallPassed": true,
+      "postForgetL0SnapshotClean": true,
+      "postForgetSessionRuleRetained": true,
+      "inSessionPostForgetAckClean": true,
+      "sameSessionCacheHitRateT4": 0.9808
+    }
+  }
+}

@@ -1,4 +1,4 @@
-import { useMemo, useState, type FormEvent } from 'react';
+import { lazy, Suspense, useMemo, useState, type FormEvent } from 'react';
 import {
   AlertTriangle, BookOpen, Check, ChevronRight, Plus, RefreshCw, Search, SlidersHorizontal, Trash2, X,
 } from 'lucide-react';
@@ -6,6 +6,8 @@ import type { Session, Workspace } from '@axis/protocol';
 import { CATEGORY_NAMES, type Category, type MemoryFlag, type MemoryItem, type Scope } from './types';
 import { useMemoryData } from './useMemoryData';
 import './memory.css';
+
+const ConstellationGraph = lazy(() => import('../../components/ConstellationGraph'));
 
 const CATEGORY_CHOICES = Object.entries(CATEGORY_NAMES).map(([value, label]) => (
   <option key={value} value={value}>{label}</option>
@@ -25,10 +27,12 @@ const SCOPE_OPTIONS: Array<{ value: Scope | 'all'; label: string }> = [
 
 type MemoryTab = 'active' | 'pending';
 
-export default function MemoryView({ workspaces, sessions, currentSession }: {
+export default function MemoryView({ workspaces, sessions, currentSession, preferredWorkspace, initialGraph, onWorkspaceChange }: {
   workspaces: Workspace[]; sessions: Session[]; currentSession: Session | null;
+  preferredWorkspace?: string | null; initialGraph?: boolean; onWorkspaceChange?: (id: string) => void;
 }) {
-  const [workspaceChoice, setWorkspaceChoice] = useState(currentSession?.workspaceId ?? '');
+  const [workspaceChoice, setWorkspaceChoice] = useState(preferredWorkspace ?? currentSession?.workspaceId ?? '');
+  const [graph, setGraph] = useState(Boolean(initialGraph));
   const [sessionChoice, setSessionChoice] = useState(currentSession?.id ?? '');
   const [tab, setTab] = useState<MemoryTab>('active');
   const [scope, setScope] = useState<Scope | 'all'>('all');
@@ -118,6 +122,7 @@ export default function MemoryView({ workspaces, sessions, currentSession }: {
                   value={workspaceId}
                   onChange={event => {
                     setWorkspaceChoice(event.target.value);
+                    onWorkspaceChange?.(event.target.value);
                     setSessionChoice('');
                     setForgetting('');
                     setPolicyOpenId('');
@@ -128,6 +133,9 @@ export default function MemoryView({ workspaces, sessions, currentSession }: {
                   {workspaces.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
                 </select>
               )}
+              <button type="button" className="button" aria-pressed={graph} onClick={() => setGraph(value => !value)}>
+                {graph ? '列表视图' : '星光图谱'}
+              </button>
 
               <label className="mem-switch" title="控制新回合是否载入并检索本工作区记忆">
                 <input
@@ -168,6 +176,10 @@ export default function MemoryView({ workspaces, sessions, currentSession }: {
             <p className="mem-empty-title">尚未授权工作区</p>
             <p className="mem-empty-desc">在设置中授权一个工作区后，可在此管理长期偏好、项目约束与避坑经验。</p>
           </div>
+        ) : graph ? (
+          <Suspense fallback={<p role="status">正在打开星光图谱…</p>}>
+            <ConstellationGraph key={workspaceId} workspaceId={workspaceId} conversationId={sessionId} />
+          </Suspense>
         ) : !list ? (
           <div className="mem-loading" role="status">正在读取记忆…</div>
         ) : (

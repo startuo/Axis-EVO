@@ -63,11 +63,14 @@ def serve(data_dir, network_config, port, web_root, *, open_browser=False, deskt
         if not (config.data_dir/'runtime.sqlite3').exists():
             initialize_runtime_storage(config,workbench)
         require_existing_runtime(config,workbench)
+        if desktop:
+            print('AXIS_STAGE MEMORY', flush=True)
         runtime=RuntimeService(config,workbench,ProviderStore(config,initialize=False))
         server=RuntimeServer(('127.0.0.1',port),ReadFacade(workbench),runtime,
             web_root=web_root,bound_socket=bound,credential_manager=credentials,desktop_updater=desktop_updater)
         bound=None
         if desktop:
+            print('AXIS_STAGE RUNTIME', flush=True)
             def stop_on_host_exit():
                 # The launcher alone owns the write end. Closing it also
                 # stops this runtime if the launcher exits unexpectedly.

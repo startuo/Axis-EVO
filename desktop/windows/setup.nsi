@@ -48,6 +48,9 @@ FunctionEnd
 !macro RequireAxisClosed errorText
   FindWindow $0 "" "${CURRENT_WINDOW}"
   ${If} $0 = 0
+    FindWindow $0 "" "Axis-Evo 0.1.0 Preview M10.1"
+  ${EndIf}
+  ${If} $0 = 0
     FindWindow $0 "" "Axis-Evo 0.1.0 Preview M10"
   ${EndIf}
   ${If} $0 = 0

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Axis-Evo</title>
+<style>
+:root { color-scheme: light; --sky:#f7f1e6; --ink:#3d2d2e; --accent:#97513f; }
+:root[data-tone=dark] { color-scheme: dark; --sky:#16181d; --ink:#f4e8d0; --accent:#e7b867; }
+body { margin:0; background:var(--sky); color:var(--ink); font:15px system-ui,sans-serif; }
+canvas { position:fixed; inset:0; width:100%; height:100%; }
+main { position:fixed; top:50%; left:50%; width:min(264px,90vw); transform:translate(-50%,-50%); text-align:center; }
+img { width:52px; height:52px; object-fit:contain; }
+h1 { font-size:35px; margin:12px 0 8px; }
+p { margin:0 0 20px; }
+progress { appearance:none; width:100%; height:4px; border:0; background:var(--accent); color:var(--accent); }
+progress::-webkit-progress-bar,progress::-webkit-progress-value { background:var(--accent); }
+small { display:block; margin-top:7px; font-size:14px; }
+</style>
+</head>
+<body>
+<canvas aria-hidden="true"></canvas>
+<main>
+  <img alt="" width="52" height="52">
+  <h1>Axis-Evo</h1>
+  <p>本地工作台</p>
+  <progress value="4" max="4" aria-label="本地启动进度"></progress>
+  <small>04 / 04　载入工作台</small>
+</main>
+<script src="/desktop-splash.js"></script>
+</body>
+</html>

@@ -15,6 +15,7 @@ export interface MemoryItem extends Record<MemoryFlag, boolean> {
   summary: string;
   content: string;
   evidenceCount: number;
+  source?: string;
   hitCount: number;
   conflictWith?: Pick<MemoryItem, 'id' | 'title' | 'summary'>;
 }

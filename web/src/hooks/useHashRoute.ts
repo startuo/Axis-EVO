@@ -7,7 +7,7 @@
  */
 import { useCallback, useEffect, useState } from 'react';
 
-export const ROUTES = ['work', 'skills', 'memory', 'agents', 'settings'] as const;
+export const ROUTES = ['work', 'skills', 'memory', 'agents', 'settings', 'thesis'] as const;
 export type Route = (typeof ROUTES)[number];
 
 function hashSegments(hash: string): string[] {
@@ -51,5 +51,5 @@ export function useHashRoute(): { route: Route; section: string | undefined; nav
     setHash(next);
   }, []);
 
-  return { route, section: route === 'settings' ? section : undefined, navigate };
+  return { route, section, navigate };
 }

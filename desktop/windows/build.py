@@ -27,6 +27,14 @@ NSIS = (
     'https://downloads.sourceforge.net/project/nsis/NSIS%203/3.11/nsis-3.11.zip',
     'c7d27f780ddb6cffb4730138cd1591e841f4b7edb155856901cdf5f214394fa1',
 )
+WEBVIEW2 = (
+    'https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/1.0.4370.26/microsoft.web.webview2.1.0.4370.26.nupkg',
+    '1c0dacac84b70109b3fd42f90c53a0ba942abc3a87590d7a4e0ccd86e4a06cf4',
+)
+NET48_REFERENCES = (
+    'https://api.nuget.org/v3-flatcontainer/microsoft.netframework.referenceassemblies.net48/1.0.3/microsoft.netframework.referenceassemblies.net48.1.0.3.nupkg',
+    '8a7e348538e7eb91351696911689f49e3d4f63f8bab517432bbe159b8b1104a2',
+)
 
 
 def digest(path):
@@ -129,6 +137,27 @@ def json_file(path, data):
     path.write_text(json.dumps(data,indent=2,ensure_ascii=False) + '\n',encoding='utf-8')
 
 
+def build_desktop(build, stage, cache, version_source, icon):
+    sdk = build / 'webview2-sdk'
+    with ZipFile(download(cache, WEBVIEW2)) as archive:
+        for path in ('lib/net462/Microsoft.Web.WebView2.Core.dll',
+                     'lib/net462/Microsoft.Web.WebView2.WinForms.dll',
+                     'runtimes/win-x64/native/WebView2Loader.dll', 'LICENSE.txt'):
+            archive.extract(path, sdk)
+    references = build / 'net48-references'
+    with ZipFile(download(cache, NET48_REFERENCES)) as archive:
+        archive.extractall(references)
+    framework = references / 'build/.NETFramework/v4.8'
+    subprocess.run(['dotnet', 'msbuild', str(HERE / 'AxisDesktop.csproj'), '-nologo', '-t:Build',
+                    f'-p:FrameworkPathOverride={framework}', f'-p:TargetFrameworkRootPath={framework.parents[1]}',
+                    f'-p:VersionSource={version_source}', f'-p:ApplicationIcon={icon}',
+                    f'-p:OutputPath={stage.as_posix()}/',
+                    f'-p:IntermediateOutputPath={build.as_posix()}/desktop-obj/',
+                    f'-p:WebViewSdk={sdk}'], check=True)
+    shutil.copyfile(sdk / 'runtimes/win-x64/native/WebView2Loader.dll', stage / 'WebView2Loader.dll')
+    shutil.copyfile(sdk / 'LICENSE.txt', stage / 'app/licenses/Microsoft.Web.WebView2.txt')
+
+
 def portable_memory(build, target, exe, cache):
     portable = build / 'axis-memory'
     runtime = portable / 'runtime'
@@ -161,7 +190,7 @@ def portable_memory(build, target, exe, cache):
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / '.local/m10-build')
+    parser.add_argument('--output', type=Path, default=ROOT / '.local/m11-build')
     parser.add_argument('--download-cache', type=Path)
     parser.add_argument('--build-memory-standalone', action='store_true')
     parser.add_argument('--skip-npm-ci', action='store_true',
@@ -232,10 +261,7 @@ def main():
         f'namespace AxisEvo.Desktop {{ internal static class Release {{ internal const string Version = "{RELEASE["version"]}"; }} }}\n',
         encoding='utf-8')
     sources = [str(csharp_version),str(HERE / 'AxisMemoryCli.cs')]
-    subprocess.run([str(csc), '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/main:AxisEvo.Desktop.Launcher',
-                    '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
-                    f'/win32icon:{icon}', f'/out:{stage / "Axis-Evo.exe"}', str(HERE / 'AxisLauncher.cs'), *sources],
-                   check=True)
+    build_desktop(build, stage, cache, csharp_version, icon)
     memory_exe = stage / 'axis-memory.exe'
     subprocess.run([str(csc),'/nologo','/target:exe','/platform:x64','/optimize+',
                     f'/win32icon:{icon}',f'/out:{memory_exe}',*sources],check=True)

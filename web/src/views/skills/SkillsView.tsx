@@ -23,6 +23,7 @@ import './skills.css';
 type Tab = 'skills' | 'mcp' | 'browser';
 const MOCK_UI = import.meta.env.MODE === 'test';
 const FixtureMcpPanel = MOCK_UI ? lazy(() => import('./McpPanel').then(module => ({ default: module.McpPanel }))) : null;
+const ConstellationGraph = lazy(() => import('../../components/ConstellationGraph'));
 const NO_WORKSPACES: Workspace[] = [];
 
 const POLICY_OPTIONS: Array<{ value: 'off' | 'observe' | 'auto'; label: string; hint: string }> = [
@@ -42,7 +43,10 @@ const SOURCE_LABEL: Record<Skill['source'], string> = {
   workspace: '工作区', global: '全局', imported: '导入', evolved: '进化',
 };
 
-export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Workspace[] } = {}) {
+export function SkillsView({ workspaces = NO_WORKSPACES, preferredWorkspace, initialGraph, onWorkspaceChange }: {
+  workspaces?: Workspace[]; preferredWorkspace?: string | null; initialGraph?: boolean;
+  onWorkspaceChange?: (id: string) => void;
+} = {}) {
   const { request } = useSocket();
   const socketStatus = useSocketStatus();
   const [tab, setTab] = useState<Tab>('skills');
@@ -55,7 +59,8 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
   const [policy, setPolicy] = useState<'off' | 'observe' | 'auto'>('observe');
   const [pitfallSignals, setPitfallSignals] = useState<NonNullable<SkillListResult['pitfallSignals']>>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
-  const [workspaceChoice, setWorkspaceChoice] = useState<string | null>(null);
+  const [workspaceChoice, setWorkspaceChoice] = useState(preferredWorkspace);
+  const [graph, setGraph] = useState(Boolean(initialGraph) || !MOCK_UI);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [policyBusy, setPolicyBusy] = useState(false);
@@ -191,10 +196,13 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
           )}
         </div>
         <div className="sk-header-actions">
+          {workspaceId && tab === 'skills' && <button className="button" type="button" aria-pressed={graph}
+            onClick={() => setGraph(value => !value)}>{graph ? '列表视图' : '星光图谱'}</button>}
           {workspaces.length > 1 && (
             <select className="sk-select" aria-label="技能工作区" value={workspaceId} onChange={event => {
               setSelectedId(null);
               setWorkspaceChoice(event.target.value);
+              onWorkspaceChange?.(event.target.value);
             }}>
               {workspaces.map(workspace => <option key={workspace.id} value={workspace.id}>{workspace.name}</option>)}
             </select>
@@ -241,7 +249,10 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
       <div className="sk-body">
         <AnimatePresence mode="wait">
           <motion.div key={tab} className="sk-tab-stage" {...motionProps(reduce, fadeUp)}>
-        {tab === 'skills' && (
+        {tab === 'skills' && graph && workspaceId && <Suspense fallback={<p role="status">正在打开星光图谱…</p>}>
+          <ConstellationGraph key={workspaceId} workspaceId={workspaceId} />
+        </Suspense>}
+        {tab === 'skills' && (!graph || !workspaceId) && (
           <div className={`sk-panel${skills.length > 0 && !loading ? ' sk-panel-split' : ''}`}>
             {error && <div className="sk-error" role="alert" style={{ marginBottom: 14 }}>{error}</div>}
             {loading ? (

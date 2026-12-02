@@ -1,5 +1,5 @@
 """Transactional admissions, retrieval and revocation for local memory."""
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import hashlib
 import json
 from pathlib import Path
@@ -11,7 +11,7 @@ from uuid import uuid4
 
 from .l2_bridge import L2Bridge
 from .redaction import MemoryFault, scan_sensitive_text
-from .schema import initialize, transaction, utc_now
+from .schema import checked_path, initialize, transaction, utc_now
 from .snapshot import (CATEGORIES, DEFAULT_BUDGET, NOT_TOMBSTONED, PRIORITY, VISIBLE,
                        compile_snapshot, latest, render_snapshot, snapshot_dto, token_count)
 
@@ -337,6 +337,9 @@ class MemoryStore:
                 AND m.scope='workspace' AND m.category='pitfall' AND m.status='confirmed'
                 AND {NOT_TOMBSTONED} AND m.evidence_refs_json<>'[]' ORDER BY m.updated_at DESC,m.id""",
                 (workspace_id,)).fetchall()
+        return self._repeated_pitfalls(workspace_id, rows, min_evidence)
+
+    def _repeated_pitfalls(self, workspace_id, rows, min_evidence):
         result = []
         for row in rows:
             refs = self.l2.verify_evidence_refs(workspace_id,json.loads(row['evidence_refs_json']))
@@ -347,6 +350,34 @@ class MemoryStore:
                 result.append({'memoryId':row['id'],'title':row['title'],'evidenceRefs':failures,
                                'role':'READ_ONLY_CANDIDATE_SIGNAL'})
         return result
+
+    def constellation(self, workspace_id, conversation_id=None):
+        """Read one consistent projection without creating or migrating the memory database."""
+        for suffix in ('', '-wal', '-shm', '-journal'):
+            checked_path(self.path.with_name(self.path.name + suffix))
+        if not self.path.is_file():
+            return [], set(), [], [], 0
+        try:
+            with closing(sqlite3.connect(self.path.as_uri() + '?mode=ro', uri=True)) as db:
+                db.row_factory = sqlite3.Row
+                db.execute('BEGIN')
+                rows = db.execute(f"""SELECT m.* FROM memory_items m WHERE m.workspace_id=?
+                    AND m.scope='workspace' AND m.status<>'tombstoned' AND {NOT_TOMBSTONED}
+                    ORDER BY m.updated_at DESC,m.id""", (workspace_id,)).fetchall()
+                l0 = db.execute("""SELECT item_ids_json FROM memory_l0_snapshots
+                    WHERE workspace_id=? AND invalidated_at IS NULL AND (? IS NULL OR conversation_id=?)
+                    ORDER BY created_at DESC,epoch DESC,id DESC LIMIT 1""",
+                    (workspace_id,conversation_id,conversation_id)).fetchone()
+                forgotten = db.execute("""SELECT m.scope,m.title,m.summary,m.content
+                    FROM memory_tombstones t JOIN memory_items m ON m.id=t.memory_id
+                    WHERE m.workspace_id=? OR m.scope='global'""", (workspace_id,)).fetchall()
+        except sqlite3.Error as error:
+            raise MemoryFault('MEMORY_STORE_UNAVAILABLE', '记忆库暂不可用。', 503) from error
+        signals = self._repeated_pitfalls(workspace_id, [row for row in rows
+            if row['status']=='confirmed' and row['category']=='pitfall' and row['evidence_refs_json']!='[]'], 2)
+        suppressed = sorted({value for row in forgotten for value in tuple(row)[1:] if value}, key=len, reverse=True)
+        return ([_dto(row) for row in rows], set(json.loads(l0[0])) if l0 else set(), signals,
+                suppressed, sum(row['scope']=='workspace' for row in forgotten))
 
     def get_or_compile_l0(self, workspace_id, conversation_id, *, budget_tokens=DEFAULT_BUDGET):
         with self._db(write=True) as connection:

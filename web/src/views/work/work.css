@@ -228,6 +228,17 @@
 @media (prefers-reduced-motion: reduce) {
   .work-review, .work-review-inner, .work-review-scrim { transition: none; }
 }
+
+.work-wrap.review-full .work-review {
+  --review-pane-w: 100%;
+  position: absolute;
+  inset: 0;
+  z-index: 55;
+}
+.work-wrap.review-full .work-review-resize { display: none; }
+@media (max-width: 1023px) {
+  .work-wrap.review-full .work-review { position: fixed; }
+}
 .work-contract-status {
   display: flex;
   align-items: center;

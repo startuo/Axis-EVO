@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import type { Session, Task, Workspace } from '@axis/protocol';
 import type { Route } from '../hooks/useHashRoute';
+import { useConstellation } from '../hooks/useConstellation';
 import { useSocketEvent } from '../hooks/useSocket';
 import { motionProps, panelReveal, reducedTransition, springSnappy, transitionFast } from '../lib/motion';
 import { useWorkData } from '../views/work/useWorkData';
@@ -72,6 +73,8 @@ const TASK_STATUS: Record<Task['status'], { text: string; cls: string }> = {
 export interface SidebarProps {
   sessions: Session[];
   workspaces: Workspace[];
+  workspaceId?: string | null;
+  onWorkspaceChange?: (id: string) => void;
   selection: WorkSelection | null;
   onSelect: (sel: WorkSelection) => void;
   onNewTask: () => void;
@@ -85,12 +88,16 @@ export interface SidebarProps {
 }
 
 export function Sidebar({
-  sessions, workspaces, selection, onSelect, onNewTask, route, navigate,
+  sessions, workspaces, workspaceId, onWorkspaceChange, selection, onSelect, onNewTask, route, navigate,
   theme, onToggleTheme, onToggleCollapsed, open, collapsed,
 }: SidebarProps) {
   const reduce = useReducedMotion();
   const { tasks, sessions: liveSessions, loading, error, reload } = useWorkData();
+  const { data: constellation } = useConstellation(workspaceId);
+  const signals = constellation?.stats;
+  const skillBadge = signals && (signals.pendingCycles > 0 || signals.pitfallSignals > 0);
   const [searchOpen, setSearchOpen] = useState(false);
+  const [workspaceMenu, setWorkspaceMenu] = useState(false);
   const [query, setQuery] = useState('');
   const [pinned, setPinned] = useState(readPinned);
   const [seen, setSeen] = useState(() => readRecord(SEEN_KEY, isString));
@@ -279,6 +286,10 @@ export function Sidebar({
             )}
             <Sparkles size={15} aria-hidden />
             {!collapsed && <span>技能</span>}
+            {skillBadge && signals && <span className="sb-evo-badge" aria-label="Skill 演化信号"
+              title={'待审演化 ' + signals.pendingCycles + ' / 避坑信号 ' + signals.pitfallSignals}>
+              <Sparkles size={12} aria-hidden />{!collapsed && (signals.pendingCycles || signals.pitfallSignals)}
+            </span>}
           </button>
         </RailTip>
         <RailTip enabled={collapsed} label="记忆">
@@ -288,6 +299,8 @@ export function Sidebar({
               aria-hidden="true" transition={pillTransition} />}
             <BookOpen size={15} aria-hidden />
             {!collapsed && <span>记忆</span>}
+            {Boolean(signals?.pendingMemories) && <span className="sb-evo-badge" aria-label="待审记忆"
+              title={'待审记忆 ' + signals?.pendingMemories}>{signals?.pendingMemories}</span>}
           </button>
         </RailTip>
         {import.meta.env.MODE === 'test' && <RailTip enabled={collapsed} label="代理">
@@ -321,6 +334,24 @@ export function Sidebar({
           </RailTip>
         )}
       </nav>
+
+      {!collapsed && onWorkspaceChange && workspaces.length > 0 && <div className="sb-scope-select"
+        onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setWorkspaceMenu(false); }}
+        onKeyDown={event => { if (event.key === 'Escape') setWorkspaceMenu(false); }}>
+        <button className="sb-scope-toggle" type="button" aria-label="切换工作区" aria-expanded={workspaceMenu}
+          onClick={() => setWorkspaceMenu(open => !open)}>
+          <Folder size={15} aria-hidden />
+          <span>{workspaces.find(workspace => workspace.id === workspaceId)?.name ?? '工作区'}</span>
+          <ChevronDown size={14} aria-hidden />
+        </button>
+        {workspaceMenu && <div className="sb-scope-options">
+          {workspaces.map(workspace => <button type="button" key={workspace.id}
+            aria-pressed={workspace.id === workspaceId} onClick={() => {
+              setWorkspaceMenu(false);
+              onWorkspaceChange(workspace.id);
+            }}>{workspace.name}</button>)}
+        </div>}
+      </div>}
 
       {!collapsed && searchOpen && (
         <input

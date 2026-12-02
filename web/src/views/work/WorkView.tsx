@@ -26,9 +26,12 @@ import { useWorkData, type WorkSelection } from './useWorkData';
 import './work.css';
 
 const TaskDetail = lazy(() => import('./TaskDetail').then(module => ({ default: module.TaskDetail })));
+const RightWorkbench = lazy(() => import('./RightWorkbench'));
 
 export interface WorkViewProps {
   workspaces: Workspace[];
+  activeWorkspaceId?: string | null;
+  onWorkspaceChange?: (id: string) => void;
   profiles: Profile[];
   settings: Settings;
   /** Shell-known sessions (bootstrap + optimistically created). */
@@ -36,7 +39,7 @@ export interface WorkViewProps {
   selection: WorkSelection | null;
   onSelect: (sel: WorkSelection | null) => void;
   onSessionCreated: (s: Session) => void;
-  navigate: (r: Route) => void;
+  navigate: (r: Route, section?: string) => void;
   reviewOpen: boolean;
   onToggleReview: () => void;
   onOpenReview?: () => void;
@@ -89,7 +92,7 @@ function mergeSessions(live: Session[], shell: Session[]): Session[] {
 }
 
 export function WorkView({
-  workspaces, profiles, settings, sessions, selection, onSelect, onSessionCreated, navigate, reviewOpen, onToggleReview,
+  workspaces, activeWorkspaceId, onWorkspaceChange, profiles, settings, sessions, selection, onSelect, onSessionCreated, navigate, reviewOpen, onToggleReview,
   onOpenReview, onReviewMaterialChange, theme = 'dark', greetingTick = 0, onHeroPulse, onThreadChange, onOpenModelSettings, drafts,
 }: WorkViewProps) {
   const { tasks, sessions: liveSessions } = useWorkData();
@@ -133,12 +136,14 @@ export function WorkView({
   });
   const [mode, setMode] = useState(settings.defaultMode);
   const [profileId, setProfileId] = useState<string | null>(settings.defaultProfileId ?? profiles[0]?.id ?? null);
-  const [workspaceId, setWorkspaceId] = useState<string | null>(workspaces[0]?.id ?? null);
+  const [workspaceId, setWorkspaceId] = useState<string | null>(activeWorkspaceId ?? workspaces[0]?.id ?? null);
   const [prefill, setPrefill] = useState<string | null>(null);
   const [evidenceRequest, setEvidenceRequest] = useState<{ sessionId: string; serial: number } | null>(null);
   const [fileRequest, setFileRequest] = useState<(FileSelection & { sessionId: string }) | null>(null);
   const [reviewWidth, setReviewWidth] = useState(initialReviewWidth);
   const [isResizing, setIsResizing] = useState(false);
+  const [reviewFull, setReviewFull] = useState(false);
+  const [sideSessions, setSideSessions] = useState<Record<string, Session>>({});
   const drag = useRef<{ x: number; width: number } | null>(null);
   const requestSerial = useRef(0);
   const { effort, changeEffort, savingEffort } = useModelEffort(profiles, profileId);
@@ -151,7 +156,8 @@ export function WorkView({
   };
 
   const hasSelection = selection !== null && (selectedTask !== null || selectedSession !== null);
-  const showReview = reviewOpen && hasSelection;
+  const contextWorkspace = workspaces.find(workspace => workspace.id === (selectedSession?.workspaceId ?? workspaceId));
+  const showReview = reviewOpen && (hasSelection || import.meta.env.MODE !== 'test' && Boolean(contextWorkspace));
   const instantReviewMotion = import.meta.env.MODE === 'test' || Boolean(reduce);
   const [reviewPhase, setReviewPhase] = useState<'closed' | 'entering' | 'open' | 'closing'>(
     () => (showReview ? 'open' : 'closed'),
@@ -231,9 +237,13 @@ export function WorkView({
   // workspaces/profiles become available (only while nothing is selected).
   useEffect(() => {
     if (selectedSession) return;
-    setWorkspaceId((cur) => cur ?? workspaces[0]?.id ?? null);
+    setWorkspaceId((cur) => activeWorkspaceId ?? cur ?? workspaces[0]?.id ?? null);
     setProfileId((cur) => cur ?? settings.defaultProfileId ?? profiles[0]?.id ?? null);
-  }, [selectedSession, workspaces, profiles, settings.defaultProfileId]);
+  }, [selectedSession, activeWorkspaceId, workspaces, profiles, settings.defaultProfileId]);
+
+  useEffect(() => {
+    if (!reviewOpen) setReviewFull(false);
+  }, [reviewOpen]);
 
   const select = (sel: WorkSelection | null) => {
     onSelect(sel);
@@ -241,7 +251,7 @@ export function WorkView({
 
   return (
     <div
-      className={`work-wrap${visualReviewPhase === 'open' ? ' review-open' : ''}${isResizing ? ' resizing' : ''}`}
+      className={`work-wrap${visualReviewPhase === 'open' ? ' review-open' : ''}${isResizing ? ' resizing' : ''}${reviewFull ? ' review-full' : ''}`}
       style={{ '--work-review-width': `${reviewWidth}px` } as CSSProperties}
     >
       <div className="work-center">
@@ -292,7 +302,7 @@ export function WorkView({
               onEffortChange={changeEffort}
               workspaces={workspaces}
               workspaceId={workspaceId}
-              onWorkspaceChange={setWorkspaceId}
+              onWorkspaceChange={id => { setWorkspaceId(id); if (id) onWorkspaceChange?.(id); }}
               onSend={handleSend}
               onCancel={sender.cancel}
               onOpenPlugins={() => navigate('skills')}
@@ -359,7 +369,25 @@ export function WorkView({
               }}
             />
             <div className="work-review-inner">
-              <TaskDetail
+              {import.meta.env.MODE !== 'test' && contextWorkspace ? <RightWorkbench
+                key={renderedDetail.key ?? contextWorkspace.id}
+                workspace={contextWorkspace}
+                workspaces={workspaces}
+                task={renderedDetail.task}
+                session={renderedDetail.session}
+                conversation={renderedDetail.conversation}
+                profile={profiles.find(profile => profile.id === (renderedDetail.session?.profileId ?? profileId))}
+                sideSession={sideSessions[renderedDetail.key ?? contextWorkspace.id]}
+                onSideSession={session => setSideSessions(current =>
+                  ({ ...current, [renderedDetail.key ?? contextWorkspace.id]: session }))}
+                requestFile={renderedDetail.requestedFile}
+                requestEvidence={renderedDetail.openEvidenceAt}
+                navigate={navigate}
+                onOpenSession={session => select({ kind: 'session', id: session.id })}
+                onClose={onToggleReview}
+                full={reviewFull}
+                onFull={() => setReviewFull(value => !value)}
+              /> : <TaskDetail
                 key={renderedDetail.key}
                 task={renderedDetail.task}
                 session={renderedDetail.session}
@@ -371,7 +399,7 @@ export function WorkView({
                 onOpenInChat={(s) => select({ kind: 'session', id: s.id })}
                 onBack={() => select(null)}
                 onClose={onToggleReview}
-              />
+              />}
             </div>
           </aside>
         )}

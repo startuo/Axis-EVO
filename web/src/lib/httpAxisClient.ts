@@ -292,6 +292,8 @@ export class HttpAxisClient implements AxisClient {
       case 'fs.preview':
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/files/preview`, params,
           ['path', 'sheet', 'startRow', 'startPage', 'endPage']));
+      case 'fs.search':
+        return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/files/search`, params, ['q']));
       case 'git.status': case 'git.diff': case 'git.branch': case 'git.compare': case 'git.log': {
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/git/${method.slice(4)}`, params,
           ['path', 'staged', 'base', 'limit']));
@@ -312,6 +314,8 @@ export class HttpAxisClient implements AxisClient {
       }
       case 'artifact.read':
         return this.get(`${AGENT}/artifacts/${enc(text(params.artifactId))}`);
+      case 'evidence.outputs':
+        return this.get(`${AGENT}/conversations/${enc(text(params.sessionId))}/outputs`);
       case 'event.read':
         return this.get(`${AGENT}/events/${enc(text(params.eventId))}`);
       case 'updates.status':
@@ -321,6 +325,9 @@ export class HttpAxisClient implements AxisClient {
       case 'memory.list':
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/memory`,
           params, ['scope','category','status']));
+      case 'constellation.read':
+        return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/constellation`,
+          params, ['conversationId', 'summary']));
       case 'memory.snapshot':
         return this.get(`${AGENT}/conversations/${enc(text(params.sessionId))}/memory-snapshot`);
       case 'memory.add':
@@ -337,6 +344,9 @@ export class HttpAxisClient implements AxisClient {
           { skillId: params.skillId, version: params.version, reason: params.reason });
       case 'skill.archive':
         return this.post(`${workspaceRoute(this.chooseWorkspace(params))}/evolution/archive`,
+          { cycleId: params.cycleId, confirm: params.confirm });
+      case 'skill.prune':
+        return this.post(`${workspaceRoute(this.chooseWorkspace(params))}/evolution/prune`,
           { cycleId: params.cycleId, confirm: params.confirm });
       case 'skill.import': {
         const wid = this.chooseWorkspace(params);
@@ -492,6 +502,7 @@ export class HttpAxisClient implements AxisClient {
     const requestId = crypto.randomUUID();
     const body = { workspaceId: session.workspaceId, requestId, prompt,
       profileId: profile.id, profileRevision: profile.revision,
+      ...(params.sideChat === true ? { sideChat: true } : {}),
       ...(!draft ? { conversationId: sid } : {}), ...(browser[0] ? { browserBindingId: browser[0].value } : {}),
       ...(images.length ? { attachments: images } : {}),
       ...(params.taskContract ? { taskContract: params.taskContract } : {}),
@@ -628,9 +639,9 @@ export class HttpAxisClient implements AxisClient {
   }
 
   private async skillFeedback(params: RecordValue): Promise<RecordValue> {
-    const projection = await this.readSummary(text(params.sessionId));
-    if (!projection.turnId) return fail('TURN_NOT_FOUND', '请先完成一次具有实际回执的会话。');
-    return this.post(`${AGENT}/turns/${enc(projection.turnId)}/feedback`, {
+    const turnId = text(params.turnId) || (await this.readSummary(text(params.sessionId))).turnId;
+    if (!turnId) return fail('TURN_NOT_FOUND', '请先完成一次具有实际回执的会话。');
+    return this.post(`${AGENT}/turns/${enc(turnId)}/feedback`, {
       rating: params.rating, comment: params.comment ?? '', checks: params.checks ?? [],
       submissionId: crypto.randomUUID(), skillId: params.skillId, scope: params.scope ?? 'TASK_ONLY',
     });

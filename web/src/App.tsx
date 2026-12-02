@@ -25,6 +25,7 @@ import { useAppearance } from './hooks/useTheme';
 import { useWorkspaces } from './hooks/useWorkspaces';
 import { fadeIn, motionProps, transitionFast } from './lib/motion';
 import { socket } from './lib/socket';
+import { THESIS_LOCK_EVENT, THESIS_SESSION_KEY } from './lib/thesisSession';
 import type { WorkSelection } from './views/work/useWorkData';
 import { WorkView } from './views/work/WorkView';
 import './styles/app.css';
@@ -36,9 +37,16 @@ const HalftoneCloudCanvas = lazy(() => import('./components/HalftoneCloudCanvas'
 const SettingsView = lazy(() => import('./views/settings/SettingsView').then(module => ({ default: module.SettingsView })));
 const SkillsView = lazy(() => import('./views/skills/SkillsView').then(module => ({ default: module.SkillsView })));
 const MemoryView = lazy(() => import('./views/memory/MemoryView'));
+const ThesisVaultView = lazy(() => import('./views/thesis/ThesisVaultView'));
 const AgentsView = import.meta.env.MODE === 'test'
   ? lazy(() => import('./views/agents/AgentsView').then(module => ({ default: module.AgentsView })))
   : null;
+
+type DesktopBridge = {
+  postMessage: (message: string) => void;
+  addEventListener: (type: 'message', listener: (event: MessageEvent) => void) => void;
+  removeEventListener: (type: 'message', listener: (event: MessageEvent) => void) => void;
+};
 
 function readCollapsed(): boolean {
   try { return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === '1'; } catch { return false; }
@@ -63,12 +71,13 @@ function Shell() {
   const sessions = useSessions(state);
   const workspaces = useWorkspaces(state);
   const profiles = useProfiles(state);
-  const { theme, toggle, uiStyle, motionTier } = useAppearance(state?.settings ?? null);
+  const { theme, themeMode, toggle, uiStyle, motionTier } = useAppearance(state?.settings ?? null);
   const showClouds = uiStyle === 'default' && motionTier === 'standard';
   const toast = useToast();
   const reduce = useReducedMotion();
 
   const [selection, setSelection] = useState<WorkSelection | null>(null);
+  const [workspaceChoice, setWorkspaceChoice] = useState<string | null>(null);
   const [threadSession, setThreadSession] = useState<Session | null>(null);
   const [created, setCreated] = useState<Session[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -85,7 +94,11 @@ function Shell() {
   const [drafts] = useState(createComposerDrafts);
   const [cloudPulse, setCloudPulse] = useState<{ seq: number; x: number; y: number } | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
-  const hasWorkSelection = route === 'work' && selection !== null;
+  const contextWorkspaceId = threadSession?.workspaceId ?? workspaces.find(w => w.id === workspaceChoice)?.id
+    ?? workspaces[0]?.id ?? null;
+  const contextWorkspace = workspaces.find((w) => w.id === contextWorkspaceId) ?? null;
+  const hasWorkSelection = route === 'work' && (selection !== null
+    || import.meta.env.MODE !== 'test' && contextWorkspaceId !== null);
   const reviewOpen = reviewPref === 'open'
     ? true
     : reviewPref === 'closed'
@@ -133,6 +146,30 @@ function Shell() {
       reveal();
     }
   }, [uiStyle]);
+
+  useEffect(() => {
+    const bridge = (window as Window & { chrome?: { webview?: DesktopBridge } })
+      .chrome?.webview;
+    if (!bridge || loading) return;
+    const handleHost = (event: MessageEvent) => {
+      if (event.data !== THESIS_LOCK_EVENT) return;
+      try { sessionStorage.removeItem(THESIS_SESSION_KEY); } catch { /* Storage unavailable. */ }
+      window.dispatchEvent(new Event(THESIS_LOCK_EVENT));
+    };
+    bridge.addEventListener('message', handleHost);
+    bridge.postMessage(`axis-theme:${theme}:${themeMode}:${uiStyle}`);
+    let frame = requestAnimationFrame(function waitForPaint() {
+      if (document.documentElement.dataset.prismPending !== undefined) {
+        frame = requestAnimationFrame(waitForPaint);
+      } else {
+        frame = requestAnimationFrame(() => bridge.postMessage('axis-frame-ready'));
+      }
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      bridge.removeEventListener('message', handleHost);
+    };
+  }, [loading, theme, themeMode, uiStyle]);
 
   useEffect(() => {
     try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0'); } catch { /* storage unavailable */ }
@@ -211,6 +248,14 @@ function Shell() {
     navigate('work');
   };
 
+  const changeWorkspace = (id: string) => {
+    setWorkspaceChoice(id);
+    if (threadSession?.workspaceId !== id && selection) {
+      setThreadSession(null);
+      handleWorkSelect(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className="boot-screen" role="status">
@@ -233,9 +278,6 @@ function Shell() {
     );
   }
 
-  const contextWorkspaceId = threadSession?.workspaceId ?? workspaces[0]?.id ?? null;
-  const contextWorkspace = workspaces.find((w) => w.id === contextWorkspaceId) ?? null;
-
   return (
     <div className="shell" ref={shellRef}>
       {showClouds && (
@@ -254,6 +296,8 @@ function Shell() {
       <Sidebar
         sessions={allSessions}
         workspaces={workspaces}
+        workspaceId={contextWorkspaceId}
+        onWorkspaceChange={changeWorkspace}
         selection={selection}
         onSelect={handleSelect}
         onNewTask={handleNewTask}
@@ -289,6 +333,8 @@ function Shell() {
             {route === 'work' && (
               <WorkView
                 workspaces={workspaces}
+                activeWorkspaceId={contextWorkspaceId}
+                onWorkspaceChange={changeWorkspace}
                 profiles={profiles}
                 settings={state.settings}
                 sessions={allSessions}
@@ -309,9 +355,14 @@ function Shell() {
               />
             )}
             <Suspense fallback={<div className="empty-card" role="status">正在加载页面…</div>}>
-              {route === 'skills' && <SkillsView workspaces={workspaces} />}
-              {route === 'memory' && <MemoryView workspaces={workspaces} sessions={allSessions} currentSession={threadSession} />}
+              {route === 'skills' && <SkillsView key={`skills-${contextWorkspaceId}-${section ?? ''}`}
+                workspaces={workspaces} preferredWorkspace={contextWorkspaceId} initialGraph={section === 'constellation'}
+                onWorkspaceChange={changeWorkspace} />}
+              {route === 'memory' && <MemoryView key={`memory-${contextWorkspaceId}-${section ?? ''}`}
+                workspaces={workspaces} sessions={allSessions} currentSession={threadSession}
+                preferredWorkspace={contextWorkspaceId} initialGraph={section === 'constellation'} onWorkspaceChange={changeWorkspace} />}
               {route === 'agents' && AgentsView && <AgentsView />}
+              {route === 'thesis' && <ThesisVaultView />}
               {route === 'settings' && (
                 <SettingsView profiles={profiles} section={section} onNavigateSection={(id) => navigate('settings', id)} />
               )}

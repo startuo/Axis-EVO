@@ -43,6 +43,8 @@ def _read_fields(tail):
         suffix = tail[2:]
         if suffix == ['files']:
             return {'path'}
+        if suffix == ['files', 'search']:
+            return {'q'}
         if suffix == ['files', 'read']:
             return {'path', 'maxBytes'}
         if suffix == ['files', 'preview']:
@@ -57,6 +59,8 @@ def _read_fields(tail):
             return {'limit'}
         if suffix == ['memory']:
             return {'status','category','scope'}
+        if suffix == ['constellation']:
+            return {'conversationId','summary'}
     if tail == ['browser', 'tabs']:
         return {'instanceId'}
     return set()
@@ -72,6 +76,8 @@ def read(service,tail,raw_query=''):
     if len(tail)==3 and tail[0]=='conversations' and tail[2]=='summary':
         cursor = WorkbenchHandler._integer(values, 'sinceSeq', 0, 0, 999_999_999)
         return service.conversation_summary(tail[1], cursor)
+    if len(tail)==3 and tail[0]=='conversations' and tail[2]=='outputs':
+        return service.conversation_outputs(tail[1])
     if len(tail)==3 and tail[0]=='conversations' and tail[2]=='memory-snapshot':
         cid = tail[1]
         record = service.store.get(cid,'conversation')
@@ -105,6 +111,10 @@ def read(service,tail,raw_query=''):
     if len(tail)>=3 and tail[0]=='workspaces':
         wid=tail[1]
         workspace=service.workspaces.get(wid)
+        if tail[2:] == ['constellation']:
+            from .agent_constellation import read_constellation
+            with memory_errors():
+                return read_constellation(service, workspace, params)
         if tail[2:] == ['memory']:
             if workspace.get('internalEvaluation'):
                 raise ApiError('AGENT_RECORD_MISSING','工程记录不存在。',404)
@@ -138,6 +148,16 @@ def read(service,tail,raw_query=''):
         if tail[2:]==['files']:
             from .agent_project import list_directory
             return list_directory(service.workspaces, wid, params.get('path', ''))
+        if tail[2:] == ['files','search']:
+            from .agent_workspace import PREVIEW_SUFFIXES
+            if workspace.get('internalEvaluation'):
+                raise ApiError('AGENT_RECORD_MISSING', '工程记录不存在。', 404)
+            query = params.get('q','').strip().casefold()
+            if not 1 <= len(query) <= 160:
+                raise ApiError('INVALID_QUERY', '请输入有效的文件名查询。')
+            index = service.workspaces.files(wid, suffixes=PREVIEW_SUFFIXES)
+            matches = [item['path'] for item in index['files'] if query in item['path'].casefold()]
+            return {'paths':matches[:15], 'truncated':index['truncated'] or len(matches)>15}
         if tail[2:]==['files','read']:
             from .agent_project import preview_file
             maximum = WorkbenchHandler._integer(values, 'maxBytes', 262_144, 1, 2_000_000)
@@ -196,6 +216,10 @@ def mutate(service,tail,body):
             return service.evolution.rollback(wid,body)
         if tail[2:]==['evolution','archive']:
             return service.evolution.archive(wid,body)
+        if tail[2:]==['evolution','prune']:
+            if workspace.get('internalEvaluation'):
+                raise ApiError('AGENT_RECORD_MISSING', '工程记录不存在。', 404)
+            return service.evolution.approve_prune(wid,body)
         if tail[2:]==['sources']:
             with service._lock:
                 return service.workspaces.add_source(wid,body)

@@ -17,6 +17,7 @@ export interface TurnPrefs {
   mode: PermissionMode;
   profileId: string | null;
   workspaceId: string | null;
+  sideChat?: boolean;
 }
 
 export interface TurnSenderOpts {
@@ -80,6 +81,7 @@ export function useTurnSender(opts: TurnSenderOpts) {
           sessionId,
           text: trimmed,
           ...(nativeRuntime && prefs.profileId ? { profileId: prefs.profileId } : {}),
+          ...(nativeRuntime && prefs.sideChat ? { sideChat: true } : {}),
           ...(attachments.length > 0 ? { attachments: attachments.map(attachment => attachment.kind === 'image'
             ? { kind: 'image', data: attachment.data, name: attachment.name, mediaType: attachment.mediaType } : attachment) } : {}),
         });

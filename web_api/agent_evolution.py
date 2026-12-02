@@ -142,9 +142,9 @@ class AgentEvolution:
             raise ApiError('AGENT_SKILL_LIMIT', 'Skill 版本记录达到本阶段容量限制。', 409)
         return imports + candidates
 
-    def _card(self, workspace_id, skill_id, version):
+    def _card(self, workspace_id, skill_id, version, *, receipts=None):
         SkillRef(skill_id, version)
-        receipts = [record for record in self._receipts(workspace_id)
+        receipts = [record for record in (self._receipts(workspace_id) if receipts is None else receipts)
             if record['payload']['skillId'] == skill_id and record['payload']['version'] == version]
         if len(receipts) != 1:
             raise ApiError('AGENT_SKILL_UNAVAILABLE', '此工作区没有可核对的 Skill 版本。', 409)
@@ -268,18 +268,24 @@ class AgentEvolution:
                     raise
         return result
 
-    def list_versions(self, workspace_id, skill_id):
+    def list_versions(self, workspace_id, skill_id, *, include_graph=False):
         preferred = self.use_skill(workspace_id, skill_id, allow_archived=True)
         versions = []
-        for row in self._receipts(workspace_id):
+        receipts = self._receipts(workspace_id)
+        for row in receipts:
             payload = row['payload']
             if payload['skillId'] != skill_id or payload['source']['sourceId'] != preferred['source']['sourceId']:
                 continue
-            card, _ = self._card(workspace_id, skill_id, payload['version'])
-            versions.append({key:card[key] for key in ('skillId', 'version', 'name', 'description',
+            card, source = self._card(workspace_id, skill_id, payload['version'], receipts=receipts)
+            version = {key:card[key] for key in ('skillId', 'version', 'name', 'description',
                 'cardSha256', 'source', 'state', 'receiptId')} | {
                 'createdAt':row['createdAt'], 'cycleId':row['parentId'] if row['kind'] == 'skill_candidate' else None,
-                'preferred':card['version'] == preferred['version']})
+                'preferred':card['version'] == preferred['version']}
+            if include_graph:
+                parent = source.source.ref
+                version.update(instructions=card['instructions'],
+                    parentVersion=parent.skill_version if parent and parent.skill_id == skill_id else None)
+            versions.append(version)
         return {'versions':sorted(versions, key=lambda item:item['version'], reverse=True),
                 'preferredVersion':preferred['version']}
 
@@ -353,6 +359,43 @@ class AgentEvolution:
             self._append('skill_rollback',{**body,'previousVersion':previous['version'],'cardSha256':target['cardSha256'],
                 'importId':base['id'],'authority':'AUTO_FIXED_CHECK_MONITOR' if automatic else 'EXPLICIT_USER_ACTION','scope':'FUTURE_TASKS_ONLY'},workspace_id)
             return target
+
+    def approve_prune(self, workspace_id, body):
+        if type(body) is not dict or body.keys() != {'cycleId', 'confirm'} or body['confirm'] is not True:
+            raise ApiError('AGENT_PRUNE_INPUT', '采用剪枝需要确认已通过验证的周期。')
+        cycle_id = body['cycleId']
+        with self._authority_lock, self._lock:
+            cycle = self.get_cycle(workspace_id, cycle_id)
+            result = cycle['result'] or {}
+            gate = result.get('gate') or {}
+            if (cycle['simLedger']['action'] != 'PRUNE' or gate.get('eligible') is not True
+                    or not result.get('candidate') or gate['noSkill']['retireRecommended']):
+                raise ApiError('AGENT_PRUNE_UNAVAILABLE', '此周期没有通过固定检查的剪枝候选。', 409)
+            adoption_id = cycle_id + '-adoption'
+            if existing := self._find(adoption_id, 'skill_adoption'):
+                return existing
+            record = self._owned(cycle_id, workspace_id, 'evolution_cycle')
+            self._policy_current(workspace_id, record['payload']['policy'])
+            if (self._authority_snapshot(workspace_id) != record['payload']['authority']
+                    or [case['id'] for case in self._fixed_cases(workspace_id, cycle['skillId'], cycle['feedbackId'])]
+                    != gate['regressionSelection']['selectedCaseIds']):
+                raise ApiError('AGENT_PRUNE_STALE', '当前授权或固定案例已改变，请重新评估。', 409)
+            intent = self._owned(cycle_id + '-candidate-intent', workspace_id, 'skill_candidate_intent')
+            reference = intent['payload']['referenceSkill']
+            current = self.use_skill(workspace_id, cycle['skillId'])
+            candidate = self.use_skill(workspace_id, cycle['skillId'], result['candidate']['version'])
+            gate_record = self._owned(cycle_id + '-gate', workspace_id, 'evolution_gate')
+            if (any(current[key] != reference[key] for key in ('version','cardSha256','source'))
+                    or candidate['cardSha256'] != result['candidate']['cardSha256']
+                    or gate_record['payload'] != gate):
+                raise ApiError('AGENT_PRUNE_STALE', 'Skill 版本或证据已改变，请重新评估。', 409)
+            base = self._current_import(workspace_id, cycle['skillId'])
+            return self._append('skill_adoption', {'skillId':cycle['skillId'], 'version':candidate['version'],
+                'cardSha256':candidate['cardSha256'], 'previousVersion':current['version'],
+                'importId':base['id'], 'policyId':cycle['policy']['id'],
+                'gateId':gate_record['id'], 'gateSha256':gate['manifestSha256'],
+                'scope':'PRODUCT_PREFERRED_INSTRUCTIONS', 'legacyTrustPromotion':False,
+                'authority':'EXPLICIT_USER_ACTION'}, workspace_id, cycle_id, record_id=adoption_id)
 
     def get_policy(self, workspace_id):
         policies = self.store.records('evolution_policy', workspace_id=workspace_id, limit=1)

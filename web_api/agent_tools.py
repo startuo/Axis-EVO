@@ -393,9 +393,9 @@ class AgentTools:
                 'data':data,'truncated':bool(data.get('truncated'))}
         raise ValueError('Unknown registered tool')
 
-    def find_skills(self, wid, query):
+    def find_skills(self, wid, query, *, limit=20, known=None):
         terms=query.casefold().split()
-        skills=self.service.evolution.list_skills(wid)
+        skills=self.service.evolution.list_skills(wid) if known is None else known
         archived=self.service.evolution.archived_sources(wid)
         imported=[{**{k:v for k,v in s.items() if k!='instructions'},'useArguments':{'skillId':s['skillId']}}
                   for s in skills if not s.get('archived')]
@@ -426,7 +426,7 @@ class AgentTools:
             if len(found)>=100:
                 break
         found.sort(key=lambda item:(-item['matchedTerms'],item['path'].casefold()))
-        return {'skills':imported,'discovered':found[:20],'truncated':truncated or len(found)>20,
+        return {'skills':imported,'discovered':found[:limit],'truncated':truncated or len(found)>limit,
             'matchMode':'KEYWORDS' if terms and any(item['matchedTerms'] for item in found) else 'CATALOG'}
 
     def use_skill(self, turn, args):

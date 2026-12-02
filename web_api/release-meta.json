@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0 Preview M10.1",
-  "versionTuple": [0, 1, 0, 101],
+  "version": "0.1.0 Preview M11",
+  "versionTuple": [0, 1, 0, 110],
   "channel": "preview",
-  "tag": "M10.1",
-  "releaseNotes": "M10.1 streamlines the workbench UI, cuts the main frontend bundle by over 200 KB, and surfaces assistant reasoning summaries."
+  "tag": "M11",
+  "releaseNotes": "M11 adds an independent Windows desktop workbench and brings evidence-driven Skill evolution into the workspace."
 }

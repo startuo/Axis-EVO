@@ -162,6 +162,7 @@ class AgentService:
                     logging.getLogger(__name__).warning('Automatic context checkpoint unavailable: %s',
                         type(error).__name__)
         if (status=='COMPLETED' and not basis and not turn['payload'].get('evaluation')
+                and not turn['payload'].get('sideChat')
                 and turn['payload'].get('command') not in READ_ONLY_COMMANDS):
             from .agent_monitor import monitor
             try:
@@ -334,6 +335,24 @@ class AgentService:
         self._public_turn_record(row)
         return self.artifact(row)
 
+    def conversation_outputs(self, cid):
+        conversation = self.store.get(cid, 'conversation')
+        wid = conversation['workspaceId']
+        if self.workspaces.get(wid).get('internalEvaluation'):
+            fail('AGENT_RECORD_MISSING', '工程会话不存在。', 404)
+        verified, unavailable = [], 0
+        for turn in self.store.records('turn', workspace_id=wid, parent_id=cid, limit=64):
+            for record in self.store.iter_records('artifact', workspace_id=wid, parent_id=turn['id']):
+                try:
+                    artifact = self.artifact(record)
+                except ApiError as error:
+                    if error.code != 'ARTIFACT_INTEGRITY':
+                        raise
+                    unavailable += 1
+                else:
+                    verified.append({key:artifact[key] for key in ('id','path','verified','historicalVerified')})
+        return {'workspaceId':wid,'artifacts':verified,'unavailable':unavailable}
+
     def event_by_id(self, eid):
         row = self.store.get(eid)
         if row['kind'] not in SUMMARY_KINDS:
@@ -436,7 +455,7 @@ class AgentService:
     def submit(self,body,*,evaluation=None,forced_skill=None,inline=False,context_messages=None):
         required={'workspaceId','requestId','prompt','profileId','profileRevision'}
         if type(body) is not dict or not required<=body.keys()<=required|{
-                'conversationId','browserBindingId','continueFrom','attachments','taskContract'}:
+                'conversationId','browserBindingId','continueFrom','attachments','taskContract','sideChat'}:
             fail('AGENT_REQUEST_INVALID','任务请求字段无效。')
         request=body['requestId']
         if type(request) is not str or not re.fullmatch(r'[A-Za-z0-9_-]{8,80}',request):
@@ -444,6 +463,9 @@ class AgentService:
         tid='turn_'+request
         prompt=bounded_text(body['prompt'],12000)
         command=turn_command(prompt)
+        side_chat=body.get('sideChat',False)
+        if type(side_chat) is not bool:
+            fail('AGENT_REQUEST_INVALID','副会话类型无效。')
         if command in MEMORY_COMMANDS:
             checked_memory_prompt(prompt)
             if evaluation or body.keys() & {'attachments','browserBindingId','continueFrom','taskContract'}:
@@ -496,7 +518,19 @@ class AgentService:
                 prior_contract = parent['payload'].get('taskContract')
                 if prior_contract and prior_contract['origin'] == 'explicit':
                     inherited = parent['payload']
-            if not evaluation and command not in HOST_ONLY_COMMANDS:
+            if cid:
+                conversation=self.store.get(cid,'conversation')
+                if conversation['workspaceId']!=wid:
+                    fail('AGENT_WORKSPACE_MISMATCH','会话属于其他工作区。',403)
+                if side_chat and not conversation['payload'].get('sideChat'):
+                    fail('AGENT_SIDECHAT_SCOPE','不能将主会话用作副会话。',409)
+                side_chat=bool(conversation['payload'].get('sideChat'))
+                if len(self.store.records('turn',parent_id=cid,limit=100))>=64:
+                    fail('AGENT_CONVERSATION_LIMIT','该会话已达到64轮，请开启新会话。',409)
+            if side_chat and (command in MEMORY_COMMANDS or evaluation or forced_skill
+                    or body.keys() & {'continueFrom','attachments','browserBindingId','taskContract'}):
+                fail('AGENT_SIDECHAT_READ_ONLY','副会话只读，记忆管理和执行任务请使用主会话。',409)
+            if not side_chat and not evaluation and command not in HOST_ONLY_COMMANDS:
                 override = body.get('taskContract', {})
                 if inherited and 'taskContract' not in body:
                     definition, protected = inherited['taskContract'], inherited['contractProtectedFiles']
@@ -507,22 +541,17 @@ class AgentService:
                         protected.update({path:fact for path,fact in inherited['contractProtectedFiles'].items()
                             if path in protected})
                 contract = {'taskContract':definition, 'contractProtectedFiles':protected}
-            if cid:
-                conversation=self.store.get(cid,'conversation')
-                if conversation['workspaceId']!=wid:
-                    fail('AGENT_WORKSPACE_MISMATCH','会话属于其他工作区。',403)
-                if len(self.store.records('turn',parent_id=cid,limit=100))>=64:
-                    fail('AGENT_CONVERSATION_LIMIT','该会话已达到64轮，请开启新会话。',409)
-            elif command == 'compact':
+            if not cid and command == 'compact':
                 fail('AGENT_COMPACT_REQUIRES_HISTORY', '请在有历史记录的会话中使用 /compact。', 409)
-            else:
-                cid=self.store.append('conversation',{'title':prompt[:80]},wid)['id']
+            if not cid:
+                cid=self.store.append('conversation',{'title':prompt[:80], **({'sideChat':True} if side_chat else {})},wid)['id']
             history=context_messages if context_messages is not None else self._history_messages(cid, profile=profile)
             if command == 'compact' and not history:
                 fail('AGENT_COMPACT_REQUIRES_HISTORY', '当前会话尚无可整理的历史记录。', 409)
             continuation=continuation_context(self, continued) if continued and context_messages is None else []
             with store_images(self.store.directory,checked_images) as images:
                 turn=self.store.append('turn',{'prompt':prompt, **({'command':command} if command else {}),
+                    **({'sideChat':True} if side_chat else {}),
                     **({'images':images} if images else {}),
                     'profile':profile,'workspaceRevision':workspace['revision'],
                     'sourceGrantIds':sorted(s['id'] for s in workspace['sources'] if s['enabled']),
@@ -579,7 +608,8 @@ class AgentService:
         workspace=self.workspaces.get(wid)
         history=turn['payload'].get('contextMessages',[])
         evaluation = turn['payload'].get('evaluation')
-        enabled = memory_enabled(workspace,evaluation)
+        side_chat = turn['payload'].get('sideChat')
+        enabled = not side_chat and memory_enabled(workspace,evaluation)
         history_wid = self.store.get(evaluation['sourceTurnId'],'turn')['workspaceId'] if evaluation else wid
         history = replay(self,history_wid,history,enabled)
         context={'workspace':workspace['name'],'policy':workspace['policy'],
@@ -592,6 +622,9 @@ class AgentService:
             'browserAttached':bool(turn['payload'].get('browserBindingId'))}
         if (command := turn['payload'].get('command')) in COMMAND_GUIDANCE:
             context['userSelectedMode'] = {'command':command, 'guidance':COMMAND_GUIDANCE[command]}
+        if side_chat:
+            context['policy'] = {**workspace['policy'], 'writeMode':'read', 'memoryMode':'disabled'}
+            context['userSelectedMode'] = {'command':'side_chat', 'guidance':COMMAND_GUIDANCE['review']}
         policy_message = {'role':'user','_contextPolicy': True,'content':HOST_POLICY_PREFIX+canonical(context)}
         previous_policy = next((message['content'] for message in reversed(history) if message.get('_contextPolicy')), None)
         reuse_policy = previous_policy == policy_message['content']
@@ -617,6 +650,7 @@ class AgentService:
         conversation=turn['parentId']
         profile=turn['payload']['profile']
         evaluation=turn['payload'].get('evaluation')
+        side_chat=turn['payload'].get('sideChat')
         contract=turn['payload'].get('taskContract')
         budget=contract['budget'] if contract else DEFAULT_BUDGET
         required=bool(contract and contract['verificationMode'] == 'required')
@@ -680,7 +714,9 @@ class AgentService:
                     + canonical(contract)})
             catalog=self.tools.catalog()
             workspace = self.workspaces.get(wid)
-            enabled = memory_enabled(workspace,evaluation)
+            enabled = not side_chat and memory_enabled(workspace,evaluation)
+            if side_chat:
+                catalog = [tool for tool in catalog if tool_allowed('review',tool['function']['name'])]
             if not enabled:
                 catalog = [tool for tool in catalog if tool['function']['name'] not in MEMORY_TOOLS]
             if evaluation:
@@ -1117,6 +1153,8 @@ class AgentService:
             target_keys=[]
             try:
                 command = turn['payload'].get('command')
+                if turn['payload'].get('sideChat') and (name in MEMORY_TOOLS or mutating or not tool_allowed('review',name)):
+                    fail('AGENT_SIDECHAT_READ_ONLY', '副会话不能写入、管理记忆或执行检查。',403)
                 if not tool_allowed(command, name) or command in READ_ONLY_COMMANDS and mutating:
                     fail('AGENT_COMMAND_READ_ONLY', '本轮是只读模式，发起普通任务后才可执行变更。', 403)
                 self.tools.validate(name,args)
