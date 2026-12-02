@@ -172,7 +172,7 @@ function compileShader(gl: WebGLRenderingContext, type: number, source: string):
 export function HalftoneCloudCanvas({ theme, intensity, pulse }: HalftoneCloudCanvasProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const themeTargetRef = useRef(theme === 'light' ? 1 : 0);
-  const intensityTargetRef = useRef(intensity === 'hero' ? 1 : 0.82);
+  const intensityTargetRef = useRef(intensity === 'hero' ? 1 : 0.36);
   const pulseStateRef = useRef<{ x: number; y: number; startMs: number; seq: number }>({
     x: 0.5,
     y: 0.62,
@@ -187,7 +187,7 @@ export function HalftoneCloudCanvas({ theme, intensity, pulse }: HalftoneCloudCa
   }, [theme]);
 
   useEffect(() => {
-    intensityTargetRef.current = intensity === 'hero' ? 1 : 0.82;
+    intensityTargetRef.current = intensity === 'hero' ? 1 : 0.36;
     redrawRef.current?.();
   }, [intensity]);
 

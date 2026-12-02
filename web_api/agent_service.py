@@ -287,6 +287,8 @@ class AgentService:
 
     @staticmethod
     def _summary_payload(event):
+        raw_context = event['payload'].get('providerContext') if event['kind'] == 'assistant' else None
+        context_reasoning = raw_context.get('reasoning') if isinstance(raw_context, dict) else None
         event = AgentService._public_event(event)
         kind, payload = event['kind'], event['payload']
         if kind == 'turn':
@@ -294,6 +296,10 @@ class AgentService:
         if kind == 'assistant':
             message = payload['message']
             material = {key: message[key] for key in ('role', 'content') if key in message}
+            for key, value in (('reasoning_content', message.get('reasoning_content')),
+                               ('reasoning', message.get('reasoning') if isinstance(message.get('reasoning'), str) else context_reasoning)):
+                if isinstance(value, str) and value.strip():
+                    material[key] = value if len(value) <= 16384 else value[:16383] + '…'
             if message.get('tool_calls'):
                 material['tool_calls'] = [
                     {'id': call['id'], 'function': {'name': call['function']['name']}}

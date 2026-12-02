@@ -50,7 +50,7 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
   const submit = async () => {
     setError(null);
     setDone(null);
-    if (!rating) { setError('请先选择 👍 或 👎 评价。'); return; }
+    if (!rating) { setError('请先选择「有帮助」或「有问题」评价。'); return; }
     if (!sessionId) { setError('请选择反馈绑定的会话（该技能实际使用过的会话）。'); return; }
     if (checks.some(c => !c.value.trim())) { setError('检查项的值不能为空。'); return; }
     setSubmitting(true);
@@ -104,8 +104,9 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
         <textarea className="sk-textarea" value={comment} onChange={e => setComment(e.target.value)} placeholder="例如：报告里的结果标签写错了，应该是 Alpha…" />
       </label>
 
-      <label className="sk-feedback-row">
+      <label className="sk-switch">
         <input type="checkbox" checked={reusable} onChange={event => setReusable(event.target.checked)} />
+        <span className="sk-switch-track" aria-hidden />
         <span className="sk-field-label">适用于后续任务，允许按工作区策略发起隔离评估</span>
       </label>
 

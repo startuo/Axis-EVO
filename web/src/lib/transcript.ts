@@ -25,12 +25,11 @@ export type ActivityEntry = PairedToolEntry | StandaloneDiffEntry;
 
 export type TurnBlock =
   | { kind: 'activity_group'; id: string; entries: ActivityEntry[] }
-  | { kind: 'item'; id: string; item: Item }
-  | { kind: 'artifacts'; id: string; artifacts: Artifact[] };
+  | { kind: 'item'; id: string; item: Item };
 
 export type TranscriptTurn =
   | { kind: 'user'; id: string; item: Item }
-  | { kind: 'assistant'; id: string; reasonings: Item[]; blocks: TurnBlock[] };
+  | { kind: 'assistant'; id: string; reasonings: Item[]; blocks: TurnBlock[]; artifacts: Artifact[] };
 
 /** 从 apply_patch 或常见文件工具参数里提取目标路径。 */
 export function extractToolTargetPath(item: Item): string | null {
@@ -65,6 +64,7 @@ function isMutatingFileTool(item: Item): boolean {
 /** 常规文件读写/编辑工具返回自身路径不应重复生成大张 ArtifactCard 打断压缩列表。 */
 function isRoutineFileTool(item: Item): boolean {
   const name = (item.tool ?? '').toLowerCase();
+  if (name === 'write_document') return false;
   if (item.toolKind === 'file' || item.toolKind === 'patch') return true;
   return (
     name === 'read_file' ||
@@ -121,7 +121,26 @@ function buildAssistantTurn(slice: Item[], turnIndex: number): TranscriptTurn {
 
   const blocks: TurnBlock[] = [];
   let pendingEntries: ActivityEntry[] = [];
-  let deferredArtifacts: { id: string; artifacts: Artifact[] }[] = [];
+  const turnArtifacts = new Map<string, Artifact>();
+
+  const recordArtifacts = (list: Artifact[]) => {
+    for (const artifact of list) {
+      const existing = turnArtifacts.get(artifact.path);
+      if (!existing) {
+        turnArtifacts.set(artifact.path, artifact);
+      } else {
+        turnArtifacts.set(artifact.path, {
+          ...existing,
+          ...artifact,
+          label: artifact.label ?? existing.label,
+          id: artifact.id ?? existing.id,
+          sizeBytes: artifact.sizeBytes ?? existing.sizeBytes,
+          sha256: artifact.sha256 ?? existing.sha256,
+          document: artifact.document ?? existing.document,
+        });
+      }
+    }
+  };
 
   const flushActivities = () => {
     if (pendingEntries.length > 0) {
@@ -132,12 +151,6 @@ function buildAssistantTurn(slice: Item[], turnIndex: number): TranscriptTurn {
       });
       pendingEntries = [];
     }
-    if (deferredArtifacts.length > 0) {
-      for (const batch of deferredArtifacts) {
-        blocks.push({ kind: 'artifacts', id: batch.id, artifacts: batch.artifacts });
-      }
-      deferredArtifacts = [];
-    }
   };
 
   for (let i = 0; i < rest.length; i++) {
@@ -145,8 +158,8 @@ function buildAssistantTurn(slice: Item[], turnIndex: number): TranscriptTurn {
 
     if (it.kind === 'tool_call') {
       let result = it.callId ? resultByCallId.get(it.callId) : undefined;
-      // 若协议未填 callId，尝试配对紧随其后的 tool_result
-      if (!result) {
+      // 若协议未填 callId，尝试配对紧随其后的无 callId tool_result
+      if (!result && !it.callId) {
         const next = rest[i + 1];
         if (next && next.kind === 'tool_result' && !next.callId && !next.metadata?.artifactId && !pairedResultIds.has(next.id)) {
           result = next;
@@ -160,18 +173,25 @@ function buildAssistantTurn(slice: Item[], turnIndex: number): TranscriptTurn {
         result,
         diff: diffByToolId.get(it.id),
       });
-      // 非日常文件读写工具产出的明确交付产物（如报告/导出文件）才延后展示在活动组之后
-      if (result && !isRoutineFileTool(it)) {
-        const artifacts = extractArtifacts(result.data);
-        if (artifacts.length > 0) {
-          deferredArtifacts.push({ id: `art-${result.id}`, artifacts });
-        }
+      // 同时支持独立 tool_result.data 与 HTTP 投影内联 tool_call.data 的明确交付产物
+      const resultData = result?.data ?? it.data;
+      if (resultData !== undefined) {
+        const artifacts = extractArtifacts(resultData).filter((a) => !isRoutineFileTool(it) || Boolean(a.document || a.id));
+        if (artifacts.length > 0) recordArtifacts(artifacts);
       }
       continue;
     }
 
-    if (it.kind === 'tool_result' && pairedResultIds.has(it.id)) {
-      continue;
+    if (it.kind === 'tool_result') {
+      if (pairedResultIds.has(it.id)) continue;
+      // 仅对无报错的明确核验交付物归入本轮底部附件栏，避免吞错或误提常规文件读操作
+      if (!it.error) {
+        const artifacts = extractArtifacts(it.data);
+        if (artifacts.length > 0 && (Boolean(it.metadata?.artifactId) || artifacts.some((a) => Boolean(a.document || a.id)))) {
+          recordArtifacts(artifacts);
+          continue;
+        }
+      }
     }
 
     if (it.kind === 'diff') {
@@ -192,6 +212,7 @@ function buildAssistantTurn(slice: Item[], turnIndex: number): TranscriptTurn {
     id: `turn-${firstId}`,
     reasonings,
     blocks,
+    artifacts: [...turnArtifacts.values()],
   };
 }
 

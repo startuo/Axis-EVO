@@ -134,13 +134,15 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
     await refresh();
   };
 
-  const archive = async (cycleId: string) => {
-    if (!selectedWorkspace || !window.confirm('停用后，后续任务无法通过 Skill 工具使用此版本链。历史版本和回执会保留。确认停用？')) return;
+  const archive = async (cycleId: string): Promise<boolean> => {
+    if (!selectedWorkspace) return false;
     try {
       await request('skill.archive', { workspaceId: selectedWorkspace, cycleId, confirm: true });
       await refresh();
+      return true;
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
+      return false;
     }
   };
 
@@ -238,31 +240,75 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
 
       <div className="sk-body">
         <AnimatePresence mode="wait">
-          <motion.div key={tab} {...motionProps(reduce, fadeUp)}>
+          <motion.div key={tab} className="sk-tab-stage" {...motionProps(reduce, fadeUp)}>
         {tab === 'skills' && (
-          <div className="sk-panel">
+          <div className={`sk-panel${skills.length > 0 && !loading ? ' sk-panel-split' : ''}`}>
             {error && <div className="sk-error" role="alert" style={{ marginBottom: 14 }}>{error}</div>}
             {loading ? (
               <div className="sk-loading"><LoaderCircle size={15} className="spin" aria-hidden /> 正在加载技能…</div>
             ) : skills.length === 0 ? (
-              <div className="sk-empty">
-                <BookOpen size={24} strokeWidth={1.5} aria-hidden />
-                <div className="sk-empty-title">还没有技能</div>
-                <div className="sk-empty-desc">
-                  {workspaceId || MOCK_UI ? '导入工作区内的 SKILL.md 后，Agent 可按需查找和读取。' : '请先在设置中授权一个工作区。'}
+              <>
+                <div className="sk-empty">
+                  <BookOpen size={24} strokeWidth={1.5} aria-hidden />
+                  <div className="sk-empty-title">还没有技能</div>
+                  <div className="sk-empty-desc">
+                    {workspaceId || MOCK_UI ? '导入工作区内的 SKILL.md 后，Agent 可按需查找和读取。' : '请先在设置中授权一个工作区。'}
+                  </div>
+                  {(workspaceId || MOCK_UI) && (
+                    <button className="button primary" onClick={() => setImportOpen(v => !v)}>
+                      <FolderInput size={14} aria-hidden /> 导入 SKILL.md
+                    </button>
+                  )}
                 </div>
-                {(workspaceId || MOCK_UI) && (
-                  <button className="button primary" onClick={() => setImportOpen(v => !v)}>
-                    <FolderInput size={14} aria-hidden /> 导入 SKILL.md
-                  </button>
+                {importOpen && (
+                  <div className="sk-mcp-form sk-import-form">
+                    <label className="sk-field">
+                      <span className="sk-field-label">工作区内 SKILL.md 相对路径</span>
+                      <input
+                        className="sk-input"
+                        value={importPath}
+                        onChange={e => setImportPath(e.target.value)}
+                        placeholder="例如 skills/report-writer/SKILL.md"
+                        aria-label="导入路径"
+                      />
+                    </label>
+                    {importError && <div className="sk-form-error" role="alert">{importError}</div>}
+                    <div className="sk-feedback-row">
+                      <button className="button primary" disabled={importBusy} onClick={() => void doImport()}>
+                        {importBusy && <LoaderCircle size={14} className="spin" aria-hidden />} 导入
+                      </button>
+                      <button className="button" onClick={() => { setImportOpen(false); setImportError(null); }}>取消</button>
+                    </div>
+                  </div>
                 )}
-              </div>
+              </>
             ) : (
               <div className="sk-split">
                 <div className="sk-list-pane" role="listbox" aria-label="技能列表">
                   <button className="button" style={{ alignSelf: 'flex-start' }} onClick={() => setImportOpen(v => !v)}>
                     <FolderInput size={13} aria-hidden /> 导入
                   </button>
+                  {importOpen && (
+                    <div className="sk-mcp-form sk-import-inline">
+                      <label className="sk-field">
+                        <span className="sk-field-label">工作区内 SKILL.md 相对路径</span>
+                        <input
+                          className="sk-input"
+                          value={importPath}
+                          onChange={e => setImportPath(e.target.value)}
+                          placeholder="例如 skills/report-writer/SKILL.md"
+                          aria-label="导入路径"
+                        />
+                      </label>
+                      {importError && <div className="sk-form-error" role="alert">{importError}</div>}
+                      <div className="sk-feedback-row">
+                        <button className="button primary" disabled={importBusy} onClick={() => void doImport()}>
+                          {importBusy && <LoaderCircle size={14} className="spin" aria-hidden />} 导入
+                        </button>
+                        <button className="button" onClick={() => { setImportOpen(false); setImportError(null); }}>取消</button>
+                      </div>
+                    </div>
+                  )}
                   {skills.map(skill => {
                     const status = STATUS_CHIP[skill.status];
                     return (
@@ -289,38 +335,17 @@ export function SkillsView({ workspaces = NO_WORKSPACES }: { workspaces?: Worksp
                 <div className="sk-detail-pane">
                   {selected && (
                     <SkillDetail
+                      key={selected.id}
                       skill={selected}
                       versions={selected.workspaceId ? selectedVersions : versions}
                       evolutions={evolutions}
                       evidence={evidence}
                       cycles={cycles}
                       onRollback={selectedWorkspace && selected.status !== 'archived' ? rollback : undefined}
-                      onArchive={selectedWorkspace && selected.status !== 'archived' ? (cycleId) => void archive(cycleId) : undefined}
+                      onArchive={selectedWorkspace && selected.status !== 'archived' ? archive : undefined}
                       onFeedbackSubmitted={() => void refresh()}
                     />
                   )}
-                </div>
-              </div>
-            )}
-
-            {importOpen && (
-              <div className="sk-mcp-form" style={{ marginTop: 16, maxWidth: 640 }}>
-                <label className="sk-field">
-                  <span className="sk-field-label">工作区内 SKILL.md 相对路径</span>
-                  <input
-                    className="sk-input"
-                    value={importPath}
-                    onChange={e => setImportPath(e.target.value)}
-                    placeholder="例如 skills/report-writer/SKILL.md"
-                    aria-label="导入路径"
-                  />
-                </label>
-                {importError && <div className="sk-form-error" role="alert">{importError}</div>}
-                <div className="sk-feedback-row">
-                  <button className="button primary" disabled={importBusy} onClick={() => void doImport()}>
-                    {importBusy && <LoaderCircle size={14} className="spin" aria-hidden />} 导入
-                  </button>
-                  <button className="button" onClick={() => { setImportOpen(false); setImportError(null); }}>取消</button>
                 </div>
               </div>
             )}

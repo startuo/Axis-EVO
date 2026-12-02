@@ -270,7 +270,8 @@ export class HttpAxisClient implements AxisClient {
         return this.post(`${AGENT}/turns/${enc(projection.turnId!)}/cancel`, {});
       }
       case 'task.list': {
-        const values = [...this.projections.values()].flatMap((entry) => [...entry.turns.values()].map(({ task }) => task));
+        const values = [...this.projections.values()]
+          .flatMap((entry) => [...entry.turns.values()].filter((record) => !record.silentTask).map(({ task }) => task));
         const path = text(params.workspacePath);
         return { tasks: values.filter((task) => !path || task.workspacePath === path)
           .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)).slice(0, number(params.limit) ?? 50) };

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0%20Preview%20(M10)-1c1b18?style=flat-square">
+  <img alt="Version" src="https://img.shields.io/badge/version-0.1.0%20Preview%20(M10.1)-1c1b18?style=flat-square">
   <img alt="Platform" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-376db0?style=flat-square">
   <img alt="Stack" src="https://img.shields.io/badge/stack-Python%203.11%2B%20%2F%20React%2019-5aa878?style=flat-square">
   <a href="https://github.com/startuo/Axis-EVO/tree/academic/thesis-freeze-2026-11-02"><img alt="Academic Freeze" src="https://img.shields.io/badge/thesis%20freeze-12c789b-7c56d4?style=flat-square"></a>
@@ -34,11 +34,11 @@
 
 ### 方式一：Windows 预览安装包（推荐）
 
-直接运行 `Axis-Evo-0.1.0-Preview-M10-Setup.exe`，安装完成后从开始菜单打开 **Axis-Evo**。安装包自带便携 CPython 与已构建前端。M10 可在「设置 → 版本与更新」手动检查、下载校验和重启安装。安装包未签名，随附 SHA-256 校验。[Windows 预览指南](docs/WINDOWS_PREVIEW.md)
+直接运行 `Axis-Evo-0.1.0-Preview-M10.1-Setup.exe`，安装完成后从开始菜单打开 **Axis-Evo**。安装包自带便携 CPython 与已构建前端。M10 及以上版本可在「设置 → 版本与更新」手动检查、下载校验和重启安装。安装包未签名，随附 SHA-256 校验。[Windows 预览指南](docs/WINDOWS_PREVIEW.md)
 
 ### 独立记忆 CLI 与 MCP
 
-解压 `Axis-Memory-0.1.0-Preview-M10-win-x64.zip`。默认读取 Axis-Evo 用户数据目录，可用 `--db` 指定独立库。MCP 进程用 `--workspace <id>` 或 `--scope global` 锁定作用域，外部提案进入待审队列。
+解压 `Axis-Memory-0.1.0-Preview-M10.1-win-x64.zip`。默认读取 Axis-Evo 用户数据目录，可用 `--db` 指定独立库。MCP 进程用 `--workspace <id>` 或 `--scope global` 锁定作用域，外部提案进入待审队列。
 
 ```powershell
 .\axis-memory.exe doctor --json
@@ -103,12 +103,13 @@ Axis-EVO/
 
 ---
 
-## 验证状态与已知边界（M10）
+## 验证状态与已知边界（M10.1）
 
 | 维度 | 当前状态 | 边界说明 |
 | --- | --- | --- |
+| M10.1 前端重构与思考透传 | 生产主入口由 646,352 B 降至 440,539 B（21 文件 243 项 Vitest 全绿）；渐进式审查栏、左置会话大纲、记忆/技能页重构与助手思考摘要透传（上限 16 KiB，零暴露 `_anthropicBlocks`）落地 | 仅调整前端展示与只读摘要投影，不触碰 `src/axis_evo`、`agent.sqlite3` 与 Provider 请求前缀 |
 | M9.5 分包与 Skill 演化 | 生产入口由 749,807 B 降至 643,993 B。固定检查约束 Skill 修订和剪枝，隔离对照记录裸跑结果和评审位置交换的一致性 | 使用本地确定性模型回放。付费模型消融和实际计费用量待独立运行 |
-| 自动化回归 | TypeScript 0 错误、Vitest 20 个文件 232 项通过，生产构建通过。Python 3458 通过 / 14 跳过，含 M10b 新增 12 项 | 本机跳过项涉及 Windows 符号链接权限与 POSIX FIFO |
+| 自动化回归 | TypeScript 0 错误、Vitest 21 个文件 243 项通过，生产构建通过。M10/M10.1 专项后端 34/34 通过（M10 全量基线 3458 通过 / 14 跳过） | 本机跳过项涉及 Windows 符号链接权限与 POSIX FIFO |
 | M10 记忆 | 独立 CLI/MCP、v1 → v2 热备迁移、Vault 规则索引与遗忘撤回通过本地回归。生产主入口 646,352 B | 消融在 18 条与 78 条噪声记忆夹具上离线运行，外部请求为 0。真实 Provider 缓存折扣和模型成本待测 |
 | Windows 预览交付 | Windows 11 使用本地 Feed 和 M10 启动器桥接验证 M9.5 → M10 原地升级。锁文件时拒绝覆盖，篡改时删除 `.part`，升级前热备两库。新版启动 HTTP 200，16 个旧资源退场，卸载保留数据 | M9.5 客户端首次升级直接运行 M10 安装包。线上 Releases Feed 与全新裸机 Windows 10 尚未实测。安装包未代码签名 |
 | 真实模型代码任务（M7） | `qwen4-max` 在 `python-slugify` 分三段续跑（12 次请求，缓存命中 29.24%），产物通过独立 Docker 回归与新增 8/8 项验收 | 模型段触发授权预算门禁停止；尚未证明跨项目的稳定自主完成率 |

@@ -1,6 +1,6 @@
 /**
- * Skill detail pane (skills-mcp stream): instructions, immutable version
- * history, evolution timeline and the feedback form.
+ * Skill detail pane (skills-mcp stream): clean summary header, human-first
+ * evolution timeline, collapsible instructions & immutable version history.
  */
 import { useState } from 'react';
 import { BookOpen, ChevronRight, History } from 'lucide-react';
@@ -16,7 +16,7 @@ export interface SkillDetailProps {
   evidence: Record<string, EvolutionEvidenceSummary>;
   cycles?: ProductEvolutionCycle[];
   onRollback?: (version: number) => Promise<void>;
-  onArchive?: (cycleId: string) => void;
+  onArchive?: (cycleId: string) => Promise<boolean | void> | void;
   onFeedbackSubmitted?: (evolutionId: string) => void;
 }
 
@@ -43,6 +43,7 @@ const VERSION_STATUS: Record<SkillVersionInfo['status'], { text: string; chip: s
 
 export function SkillDetail({ skill, versions, evolutions, evidence, cycles = [], onRollback, onArchive, onFeedbackSubmitted }: SkillDetailProps) {
   const [openVersion, setOpenVersion] = useState<number | null>(null);
+  const [confirmRollbackVersion, setConfirmRollbackVersion] = useState<number | null>(null);
   const [rollbackBusy, setRollbackBusy] = useState<number | null>(null);
   const [rollbackNotice, setRollbackNotice] = useState<{ message: string; error?: boolean } | null>(null);
   const status = STATUS_CHIP[skill.status];
@@ -54,12 +55,16 @@ export function SkillDetail({ skill, versions, evolutions, evidence, cycles = []
       const reference = fact.kind === 'skill_candidate_intent' ? fact.payload.referenceSkill : null;
       return reference !== null && typeof reference === 'object' && 'skillId' in reference && reference.skillId === skill.id;
     }));
+  const trimmedInstructions = skill.instructions.trim();
+  const isRawYamlOrLong = trimmedInstructions.startsWith('---') || trimmedInstructions.split('\n').length > 4;
+
   const rollbackTo = async (version: number) => {
     if (!onRollback || rollbackBusy !== null) return;
     setRollbackBusy(version);
     setRollbackNotice(null);
     try {
       await onRollback(version);
+      setConfirmRollbackVersion(null);
       setRollbackNotice({ message: `后续任务将使用版本 v${version}` });
     } catch (error) {
       setRollbackNotice({ message: error instanceof Error ? error.message : String(error), error: true });
@@ -79,22 +84,53 @@ export function SkillDetail({ skill, versions, evolutions, evidence, cycles = []
             <span className="chip muted">{SOURCE_LABEL[skill.source]}</span>
             <span className="sk-version">v{skill.version}</span>
             {skill.parentVersion !== undefined && <span className="sk-version">← v{skill.parentVersion}</span>}
-            {skill.path && <span className="sk-hash" title={skill.path}>{skill.path}</span>}
           </div>
         </div>
       </div>
 
       <div className="sk-section">
-        <div className="sk-section-title"><BookOpen size={13} aria-hidden /> 当前指令（v{skill.version}）</div>
-        <pre className="sk-instructions">{skill.instructions}</pre>
-        {skill.cardSha256 && <div className="sk-hash">card sha256 {skill.cardSha256}</div>}
+        <div className="sk-section-title">进化与验证</div>
+        <EvolutionTimeline evolutions={skillEvolutions} evidence={evidence} cycles={relatedCycles} onArchive={onArchive} />
       </div>
 
       <div className="sk-section">
-        <div className="sk-section-title"><History size={13} aria-hidden /> 版本历史（不可变）</div>
-        {skillVersions.length === 0 ? (
-          <p className="sk-form-note">暂无版本记录。</p>
+        {isRawYamlOrLong ? (
+          <details className="sk-disclosure-panel">
+            <summary className="sk-disclosure-summary">
+              <ChevronRight size={14} className="sk-disclosure-chev" aria-hidden />
+              <BookOpen size={13} aria-hidden />
+              <span>查看技能指令源码（v{skill.version}）</span>
+            </summary>
+            <div className="sk-disclosure-body">
+              <pre className="sk-instructions">{skill.instructions}</pre>
+              {(skill.path || skill.cardSha256) && (
+                <div className="sk-source-meta">
+                  {skill.path && <span className="sk-hash" title={skill.path}>来源 {skill.path}</span>}
+                  {skill.cardSha256 && <span className="sk-hash" title={skill.cardSha256}>SHA-256 {skill.cardSha256.slice(0, 16)}</span>}
+                </div>
+              )}
+            </div>
+          </details>
         ) : (
+          <>
+            <div className="sk-section-title"><BookOpen size={13} aria-hidden /> 当前指令（v{skill.version}）</div>
+            <pre className="sk-instructions">{skill.instructions}</pre>
+            {(skill.path || skill.cardSha256) && (
+              <details className="sk-inline-audit">
+                <summary>校验与来源</summary>
+                <div className="sk-source-meta">
+                  {skill.path && <span className="sk-hash" title={skill.path}>来源 {skill.path}</span>}
+                  {skill.cardSha256 && <span className="sk-hash">card sha256 {skill.cardSha256}</span>}
+                </div>
+              </details>
+            )}
+          </>
+        )}
+      </div>
+
+      {skillVersions.length > 0 && (
+        <div className="sk-section">
+          <div className="sk-section-title"><History size={13} aria-hidden /> 版本历史（不可变）</div>
           <div className="sk-versions">
             {skillVersions.map(version => {
               const vs = VERSION_STATUS[version.status];
@@ -115,10 +151,21 @@ export function SkillDetail({ skill, versions, evolutions, evidence, cycles = []
                       <ChevronRight size={14} className={`chev${open ? ' open' : ''}`} aria-hidden />
                     </button>
                     {onRollback && version.version !== skill.version && skill.rollbackVersions?.includes(version.version) && (
-                      <button type="button" className="text-button" disabled={rollbackBusy !== null}
-                        onClick={() => void rollbackTo(version.version)}>
-                        {rollbackBusy === version.version ? '回退中…' : `回退至 v${version.version}`}
-                      </button>
+                      confirmRollbackVersion === version.version ? (
+                        <span className="sk-confirm-actions">
+                          <button type="button" className="text-button" disabled={rollbackBusy !== null}
+                            onClick={() => setConfirmRollbackVersion(null)}>取消</button>
+                          <button type="button" className="button primary" disabled={rollbackBusy !== null}
+                            onClick={() => void rollbackTo(version.version)}>
+                            {rollbackBusy === version.version ? '回退中…' : `确认回退 v${version.version}`}
+                          </button>
+                        </span>
+                      ) : (
+                        <button type="button" className="text-button" disabled={rollbackBusy !== null}
+                          onClick={() => setConfirmRollbackVersion(version.version)}>
+                          回退至 v{version.version}
+                        </button>
+                      )
                     )}
                   </div>
                   {open && <pre className="sk-version-body">{version.instructions ?? `SHA-256 ${version.cardSha256}`}</pre>}
@@ -126,15 +173,10 @@ export function SkillDetail({ skill, versions, evolutions, evidence, cycles = []
               );
             })}
           </div>
-        )}
-        {rollbackNotice && <p className={rollbackNotice.error ? 'sk-form-error' : 'sk-form-note'}
-          role={rollbackNotice.error ? 'alert' : 'status'}>{rollbackNotice.message}</p>}
-      </div>
-
-      <div className="sk-section">
-        <div className="sk-section-title">进化时间线</div>
-        <EvolutionTimeline evolutions={skillEvolutions} evidence={evidence} cycles={relatedCycles} onArchive={onArchive} />
-      </div>
+          {rollbackNotice && <p className={rollbackNotice.error ? 'sk-form-error' : 'sk-form-note'}
+            role={rollbackNotice.error ? 'alert' : 'status'}>{rollbackNotice.message}</p>}
+        </div>
+      )}
 
       <FeedbackForm skill={skill} onSubmitted={onFeedbackSubmitted} />
     </div>

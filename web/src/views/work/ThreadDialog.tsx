@@ -74,6 +74,9 @@ export function ThreadTranscript({ items, approvals, loading, error, onReviewEvi
         if (turn.kind === 'user') {
           return <div key={turn.id} data-turn-id={turn.id}><MessageView item={turn.item} /></div>;
         }
+        const hasAssistantReply = turn.blocks.some(
+          (block) => block.kind === 'item' && block.item.kind === 'message' && block.item.role === 'assistant' && Boolean(block.item.text?.trim()),
+        );
         return (
           <div key={turn.id} className="assistant-turn">
             {turn.reasonings.map((r) => (
@@ -83,20 +86,18 @@ export function ThreadTranscript({ items, approvals, loading, error, onReviewEvi
               if (block.kind === 'activity_group') {
                 return <ToolActivityGroup key={block.id} entries={block.entries} onOpenFile={onOpenFile} />;
               }
-              if (block.kind === 'artifacts') {
-                return (
-                  <div key={block.id} className="turn-artifacts">
-                    {block.artifacts.map((a) => (
-                      <ArtifactCard key={a.path} artifact={a} onOpenFile={onOpenFile} onReferenceFile={onReferenceFile} />
-                    ))}
-                  </div>
-                );
-              }
               if (block.item.metadata?.decision) {
                 return <ExecutionDecisionCard key={block.id} decision={block.item.metadata.decision} onReviewEvidence={onReviewEvidence} />;
               }
-              return <MessageView key={block.id} item={block.item} onOpenFile={onOpenFile} onReferenceFile={onReferenceFile} />;
+              return <MessageView key={block.id} item={block.item} onOpenFile={onOpenFile} onReferenceFile={onReferenceFile} collapsiblePlan={hasAssistantReply} />;
             })}
+            {turn.artifacts.length > 0 && (
+              <div className="turn-artifacts" aria-label="交付文件">
+                {turn.artifacts.map((a) => (
+                  <ArtifactCard key={a.path} artifact={a} onOpenFile={onOpenFile} onReferenceFile={onReferenceFile} />
+                ))}
+              </div>
+            )}
           </div>
         );
       })}
@@ -106,8 +107,8 @@ export function ThreadTranscript({ items, approvals, loading, error, onReviewEvi
     </div>
   );
   return outline ? <div className="thread-transcript">
-    {transcript}
     <ThreadOutlineRail turns={turns} scrollRef={ref} />
+    {transcript}
   </div> : transcript;
 }
 
@@ -162,7 +163,7 @@ export function ThreadDialog({
     });
   };
 
-  const statusMeta = session ? SESSION_STATUS_META[session.status] : null;
+  const statusMeta = session && session.status !== 'idle' ? SESSION_STATUS_META[session.status] : null;
 
   return (
     <div className="thread-dialog">

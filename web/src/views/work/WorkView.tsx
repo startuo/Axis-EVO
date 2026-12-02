@@ -8,8 +8,8 @@
  *
  * MOUNT POINT: WorkViewProps + default export are kept stable for the shell.
  */
-import { useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
-import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
+import { lazy, Suspense, useEffect, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { useReducedMotion } from 'framer-motion';
 import { ListChecks, MessageSquareText } from 'lucide-react';
 import type { Profile, Session, Settings, Workspace } from '@axis/protocol';
 import { Composer, type ComposerDrafts } from '../../components/Composer';
@@ -18,13 +18,14 @@ import { useConversation } from '../../hooks/useConversation';
 import type { Route } from '../../hooks/useHashRoute';
 import { useTurnSender, type TurnAttachment } from '../../hooks/useTurnSender';
 import { DEFAULT_GREETING, pickNextGreeting } from '../../lib/greetings';
+import { extractArtifacts } from '../../lib/artifacts';
 import type { FileSelection } from '../../lib/filePreview';
-import { fadeIn, motionProps, slideSide, springSoft, transitionFast } from '../../lib/motion';
-import { TaskDetail } from './TaskDetail';
 import { ThreadDialog } from './ThreadDialog';
 import { useModelEffort } from './useModelEffort';
 import { useWorkData, type WorkSelection } from './useWorkData';
 import './work.css';
+
+const TaskDetail = lazy(() => import('./TaskDetail').then(module => ({ default: module.TaskDetail })));
 
 export interface WorkViewProps {
   workspaces: Workspace[];
@@ -38,6 +39,8 @@ export interface WorkViewProps {
   navigate: (r: Route) => void;
   reviewOpen: boolean;
   onToggleReview: () => void;
+  onOpenReview?: () => void;
+  onReviewMaterialChange?: (hasMaterial: boolean) => void;
   theme?: 'dark' | 'light';
   greetingTick?: number;
   onHeroPulse?: (clientX: number, clientY: number) => void;
@@ -87,7 +90,7 @@ function mergeSessions(live: Session[], shell: Session[]): Session[] {
 
 export function WorkView({
   workspaces, profiles, settings, sessions, selection, onSelect, onSessionCreated, navigate, reviewOpen, onToggleReview,
-  theme = 'dark', greetingTick = 0, onHeroPulse, onThreadChange, onOpenModelSettings, drafts,
+  onOpenReview, onReviewMaterialChange, theme = 'dark', greetingTick = 0, onHeroPulse, onThreadChange, onOpenModelSettings, drafts,
 }: WorkViewProps) {
   const { tasks, sessions: liveSessions } = useWorkData();
   const reduce = useReducedMotion();
@@ -135,6 +138,7 @@ export function WorkView({
   const [evidenceRequest, setEvidenceRequest] = useState<{ sessionId: string; serial: number } | null>(null);
   const [fileRequest, setFileRequest] = useState<(FileSelection & { sessionId: string }) | null>(null);
   const [reviewWidth, setReviewWidth] = useState(initialReviewWidth);
+  const [isResizing, setIsResizing] = useState(false);
   const drag = useRef<{ x: number; width: number } | null>(null);
   const requestSerial = useRef(0);
   const { effort, changeEffort, savingEffort } = useModelEffort(profiles, profileId);
@@ -148,6 +152,76 @@ export function WorkView({
 
   const hasSelection = selection !== null && (selectedTask !== null || selectedSession !== null);
   const showReview = reviewOpen && hasSelection;
+  const instantReviewMotion = import.meta.env.MODE === 'test' || Boolean(reduce);
+  const [reviewPhase, setReviewPhase] = useState<'closed' | 'entering' | 'open' | 'closing'>(
+    () => (showReview ? 'open' : 'closed'),
+  );
+  const lastOpenDetailRef = useRef<{
+    key: string | undefined;
+    task: typeof selectedTask;
+    session: typeof selectedSession;
+    conversation: typeof conv;
+    compactHeader: boolean;
+    openEvidenceAt: number | undefined;
+    requestedFile: FileSelection | undefined;
+  } | null>(null);
+
+  const liveDetail = {
+    key: selectedSession?.id ?? selectedTask?.id,
+    task: selectedTask,
+    session: selectedSession,
+    conversation: conv,
+    compactHeader: Boolean(selectedSession),
+    openEvidenceAt: evidenceRequest?.sessionId === selectedSession?.id ? evidenceRequest?.serial : undefined,
+    requestedFile: fileRequest && fileRequest.sessionId === selectedSession?.id ? fileRequest : undefined,
+  };
+  if (showReview) {
+    lastOpenDetailRef.current = liveDetail;
+  }
+
+  useEffect(() => {
+    if (instantReviewMotion) {
+      setReviewPhase(showReview ? 'open' : 'closed');
+      return;
+    }
+    if (showReview) {
+      setReviewPhase((cur) => (cur === 'open' ? 'open' : 'entering'));
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setReviewPhase('open'));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
+    }
+    setReviewPhase((cur) => (cur === 'closed' ? 'closed' : 'closing'));
+    const timer = window.setTimeout(() => setReviewPhase('closed'), 260);
+    return () => window.clearTimeout(timer);
+  }, [showReview, instantReviewMotion]);
+
+  const mountReview = instantReviewMotion ? showReview : reviewPhase !== 'closed';
+  const renderedDetail = showReview ? liveDetail : (lastOpenDetailRef.current ?? liveDetail);
+  const visualReviewPhase = instantReviewMotion ? (showReview ? 'open' : 'closed') : reviewPhase;
+
+  const activeSessionId = selectedSession?.id ?? null;
+  const currentItems = activeSessionId ? conv.items.filter((item) => item.sessionId === activeSessionId) : conv.items;
+  const hasReviewMaterial = !conv.loading && Boolean(
+    selectedSession?.taskContract ||
+    selectedTask?.taskContract ||
+    currentItems.some((item) => {
+      if (item.kind === 'diff') return true;
+      if (item.metadata?.artifactId) return true;
+      if (item.kind === 'tool_result' || item.kind === 'tool_call') {
+        return extractArtifacts(item.data).some((artifact) => Boolean(artifact.document || artifact.id));
+      }
+      return false;
+    }),
+  );
+
+  useEffect(() => {
+    onReviewMaterialChange?.(hasSelection && hasReviewMaterial);
+  }, [hasSelection, hasReviewMaterial, onReviewMaterialChange]);
 
   useEffect(() => {
     onThreadChange?.(selectedSession);
@@ -166,7 +240,10 @@ export function WorkView({
   };
 
   return (
-    <div className="work-wrap" style={{ '--work-review-width': `${reviewWidth}px` } as CSSProperties}>
+    <div
+      className={`work-wrap${visualReviewPhase === 'open' ? ' review-open' : ''}${isResizing ? ' resizing' : ''}`}
+      style={{ '--work-review-width': `${reviewWidth}px` } as CSSProperties}
+    >
       <div className="work-center">
         {selectedSession ? (
           <ThreadDialog
@@ -182,12 +259,14 @@ export function WorkView({
             onReviewEvidence={() => {
               setFileRequest(null);
               setEvidenceRequest({ sessionId: selectedSession.id, serial: ++requestSerial.current });
-              if (!reviewOpen) onToggleReview();
+              if (onOpenReview) onOpenReview();
+              else if (!reviewOpen) onToggleReview();
             }}
             onOpenFile={path => {
               setEvidenceRequest(null);
               setFileRequest({ sessionId: selectedSession.id, path, serial: ++requestSerial.current });
-              if (!reviewOpen) onToggleReview();
+              if (onOpenReview) onOpenReview();
+              else if (!reviewOpen) onToggleReview();
             }}
           />
         ) : (
@@ -232,24 +311,34 @@ export function WorkView({
         )}
       </div>
 
-      {showReview && (
-        <motion.div className="work-review-scrim" onClick={onToggleReview} aria-hidden
-          {...motionProps(reduce, fadeIn, transitionFast)} />
-      )}
-      <AnimatePresence>
-        {showReview && (
-          <motion.aside
-            key="review-pane"
+      <Suspense fallback={null}>
+        {mountReview && (
+          <div
+            className="work-review-scrim"
+            data-state={visualReviewPhase}
+            onClick={onToggleReview}
+            aria-hidden
+          />
+        )}
+        {mountReview && (
+          <aside
             className="work-review"
+            data-state={visualReviewPhase}
             aria-label="审查面板"
-            {...motionProps(reduce, slideSide, springSoft)}
-            exit={{ opacity: 0, x: 24, pointerEvents: 'none' }}
+            aria-hidden={!showReview || undefined}
           >
-            <div className="work-review-resize" role="separator" aria-label="调整审查面板宽度"
-              aria-orientation="vertical" aria-valuemin={MIN_REVIEW_WIDTH} aria-valuemax={MAX_REVIEW_WIDTH}
-              aria-valuenow={reviewWidth} tabIndex={0}
+            <div
+              className="work-review-resize"
+              role="separator"
+              aria-label="调整审查面板宽度"
+              aria-orientation="vertical"
+              aria-valuemin={MIN_REVIEW_WIDTH}
+              aria-valuemax={MAX_REVIEW_WIDTH}
+              aria-valuenow={reviewWidth}
+              tabIndex={showReview ? 0 : -1}
               onPointerDown={event => {
                 if (event.button !== 0) return;
+                setIsResizing(true);
                 drag.current = { x: event.clientX, width: event.currentTarget.parentElement!.getBoundingClientRect().width };
                 event.currentTarget.setPointerCapture(event.pointerId);
               }}
@@ -258,6 +347,7 @@ export function WorkView({
               }}
               onLostPointerCapture={() => {
                 drag.current = null;
+                setIsResizing(false);
                 persistReviewWidth(reviewWidth);
               }}
               onKeyDown={event => {
@@ -266,22 +356,26 @@ export function WorkView({
                 const width = clampReviewWidth(reviewWidth + (event.key === 'ArrowLeft' ? 24 : -24));
                 setReviewWidth(width);
                 persistReviewWidth(width);
-              }} />
-            <TaskDetail
-              key={selectedSession?.id ?? selectedTask?.id}
-              task={selectedTask}
-              session={selectedSession}
-              workspaces={workspaces}
-              conversation={conv}
-              openEvidenceAt={evidenceRequest?.sessionId === selectedSession?.id ? evidenceRequest?.serial : undefined}
-              requestedFile={fileRequest && fileRequest.sessionId === selectedSession?.id ? fileRequest : undefined}
-              onOpenInChat={(s) => select({ kind: 'session', id: s.id })}
-              onBack={() => select(null)}
-              onClose={onToggleReview}
+              }}
             />
-          </motion.aside>
+            <div className="work-review-inner">
+              <TaskDetail
+                key={renderedDetail.key}
+                task={renderedDetail.task}
+                session={renderedDetail.session}
+                workspaces={workspaces}
+                conversation={renderedDetail.conversation}
+                compactHeader={renderedDetail.compactHeader}
+                openEvidenceAt={renderedDetail.openEvidenceAt}
+                requestedFile={renderedDetail.requestedFile}
+                onOpenInChat={(s) => select({ kind: 'session', id: s.id })}
+                onBack={() => select(null)}
+                onClose={onToggleReview}
+              />
+            </div>
+          </aside>
         )}
-      </AnimatePresence>
+      </Suspense>
     </div>
   );
 }

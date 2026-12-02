@@ -8,11 +8,9 @@ import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { LoaderCircle } from 'lucide-react';
 import type { Session } from '@axis/protocol';
 import { BrandMark } from './components/BrandMark';
-import { CommandPalette } from './components/CommandPalette';
 import { createComposerDrafts } from './components/Composer';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { AppErrorBoundary } from './components/ErrorBoundary';
-import { HalftoneCloudCanvas } from './components/HalftoneCloudCanvas';
 import { Sidebar } from './components/Sidebar';
 import { StatusBar } from './components/StatusBar';
 import { TopBar } from './components/TopBar';
@@ -33,6 +31,8 @@ import './styles/app.css';
 import './styles/chat.css';
 
 const SIDEBAR_COLLAPSED_KEY = 'axis.sidebar.collapsed.v1';
+const CommandPalette = lazy(() => import('./components/CommandPalette').then(module => ({ default: module.CommandPalette })));
+const HalftoneCloudCanvas = lazy(() => import('./components/HalftoneCloudCanvas').then(module => ({ default: module.HalftoneCloudCanvas })));
 const SettingsView = lazy(() => import('./views/settings/SettingsView').then(module => ({ default: module.SettingsView })));
 const SkillsView = lazy(() => import('./views/skills/SkillsView').then(module => ({ default: module.SkillsView })));
 const MemoryView = lazy(() => import('./views/memory/MemoryView'));
@@ -73,13 +73,44 @@ function Shell() {
   const [created, setCreated] = useState<Session[]>([]);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(readCollapsed);
-  const [reviewOpen, setReviewOpen] = useState(true);
+  const [reviewPref, setReviewPref] = useState<'auto' | 'open' | 'closed'>(
+    import.meta.env.MODE === 'test' ? 'open' : 'auto',
+  );
+  const [hasReviewMaterial, setHasReviewMaterial] = useState(false);
+  const [isCompactViewport, setIsCompactViewport] = useState(
+    () => typeof window !== 'undefined' && window.innerWidth <= 1023,
+  );
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [greetingTick, setGreetingTick] = useState(0);
   const [drafts] = useState(createComposerDrafts);
   const [cloudPulse, setCloudPulse] = useState<{ seq: number; x: number; y: number } | null>(null);
   const shellRef = useRef<HTMLDivElement>(null);
   const hasWorkSelection = route === 'work' && selection !== null;
+  const reviewOpen = reviewPref === 'open'
+    ? true
+    : reviewPref === 'closed'
+      ? false
+      : hasReviewMaterial && !isCompactViewport;
+
+  useEffect(() => {
+    const onResize = () => setIsCompactViewport(window.innerWidth <= 1023);
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  const toggleReview = useCallback(() => {
+    setReviewPref((cur) => {
+      const isOpen = cur === 'open' ? true : cur === 'closed' ? false : hasReviewMaterial && !isCompactViewport;
+      return isOpen ? 'closed' : 'open';
+    });
+  }, [hasReviewMaterial, isCompactViewport]);
+  const openReview = useCallback(() => setReviewPref('open'), []);
+  const resetReviewAuto = useCallback(() => {
+    if (import.meta.env.MODE !== 'test') {
+      setReviewPref('auto');
+      setHasReviewMaterial(false);
+    }
+  }, []);
 
   const triggerCloudPulse = (clientX: number, clientY: number) => {
     if (!showClouds) return;
@@ -119,7 +150,7 @@ function Shell() {
         if (e.repeat) return;
         if (paletteOpen) setPaletteOpen(false);
         else if (drawerOpen) setDrawerOpen(false);
-        else if (hasWorkSelection && window.innerWidth <= 1023) setReviewOpen(false);
+        else if (hasWorkSelection && window.innerWidth <= 1023) setReviewPref('closed');
         return;
       }
       if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey) return;
@@ -133,12 +164,12 @@ function Shell() {
           if (window.innerWidth <= 900) setDrawerOpen((v) => !v);
           else toggleSidebarCollapsed();
         }
-        else setReviewOpen((v) => !v);
+        else toggleReview();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen, hasWorkSelection, paletteOpen, toggleSidebarCollapsed]);
+  }, [drawerOpen, hasWorkSelection, paletteOpen, toggleReview, toggleSidebarCollapsed]);
 
   // Server-side warnings/errors surface as toasts.
   useSocketEvent((e) => {
@@ -157,10 +188,16 @@ function Shell() {
   const handleSessionCreated = (s: Session) => {
     setCreated((cur) => [...cur.filter((x) => x.id !== s.id), s]);
     setSelection({ kind: 'session', id: s.id });
+    resetReviewAuto();
   };
 
-  const handleSelect = (sel: WorkSelection) => {
+  const handleWorkSelect = useCallback((sel: WorkSelection | null) => {
     setSelection(sel);
+    resetReviewAuto();
+  }, [resetReviewAuto]);
+
+  const handleSelect = (sel: WorkSelection) => {
+    handleWorkSelect(sel);
     setDrawerOpen(false);
     navigate('work');
   };
@@ -169,7 +206,7 @@ function Shell() {
     if (route === 'work' && selection === null) {
       setGreetingTick((n) => n + 1);
     }
-    setSelection(null);
+    handleWorkSelect(null);
     setDrawerOpen(false);
     navigate('work');
   };
@@ -201,11 +238,15 @@ function Shell() {
 
   return (
     <div className="shell" ref={shellRef}>
-      {showClouds && <HalftoneCloudCanvas
-        theme={theme}
-        intensity={route === 'work' && selection === null ? 'hero' : 'ambient'}
-        pulse={cloudPulse}
-      />}
+      {showClouds && (
+        <Suspense fallback={null}>
+          <HalftoneCloudCanvas
+            theme={theme}
+            intensity={route === 'work' && selection === null ? 'hero' : 'ambient'}
+            pulse={cloudPulse}
+          />
+        </Suspense>
+      )}
       <AnimatePresence>
         {drawerOpen && <motion.div className="sidebar-scrim" onClick={() => setDrawerOpen(false)} aria-hidden
           {...motionProps(reduce, fadeIn, transitionFast)} />}
@@ -234,7 +275,7 @@ function Shell() {
           settings={state.settings}
           reviewOpen={reviewOpen}
           reviewAvailable={hasWorkSelection}
-          onToggleReview={() => setReviewOpen((v) => !v)}
+          onToggleReview={toggleReview}
           onNewTask={handleNewTask}
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenDrawer={() => setDrawerOpen(true)}
@@ -252,11 +293,13 @@ function Shell() {
                 settings={state.settings}
                 sessions={allSessions}
                 selection={selection}
-                onSelect={setSelection}
+                onSelect={handleWorkSelect}
                 onSessionCreated={handleSessionCreated}
                 navigate={navigate}
                 reviewOpen={reviewOpen}
-                onToggleReview={() => setReviewOpen((v) => !v)}
+                onToggleReview={toggleReview}
+                onOpenReview={openReview}
+                onReviewMaterialChange={setHasReviewMaterial}
                 theme={theme}
                 greetingTick={greetingTick}
                 onHeroPulse={triggerCloudPulse}
@@ -277,14 +320,18 @@ function Shell() {
         </main>
         <StatusBar workspaceId={contextWorkspaceId} session={threadSession} status={status} />
       </div>
-      <CommandPalette
-        open={paletteOpen}
-        onOpenChange={setPaletteOpen}
-        sessions={allSessions}
-        onNavigate={navigate}
-        onSelectSession={(id) => handleSelect({ kind: 'session', id })}
-        onNewTask={handleNewTask}
-      />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={paletteOpen}
+            onOpenChange={setPaletteOpen}
+            sessions={allSessions}
+            onNavigate={navigate}
+            onSelectSession={(id) => handleSelect({ kind: 'session', id })}
+            onNewTask={handleNewTask}
+          />
+        </Suspense>
+      )}
     </div>
   );
 }

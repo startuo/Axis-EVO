@@ -3,7 +3,7 @@
  * start a new task. Esc closes (radix dialog); fully keyboard navigable.
  */
 import { Command } from 'cmdk';
-import { ListTodo, Map, MessageCircle, Settings, SquarePen, User } from 'lucide-react';
+import { BookOpen, ListTodo, Map, MessageCircle, Settings, SquarePen, User } from 'lucide-react';
 import type { Session } from '@axis/protocol';
 import type { Route } from '../hooks/useHashRoute';
 
@@ -18,6 +18,7 @@ export interface CommandPaletteProps {
 
 const NAV: { route: Route; label: string; icon: typeof Map }[] = [
   { route: 'skills', label: '技能', icon: Map },
+  { route: 'memory', label: '记忆', icon: BookOpen },
   ...(import.meta.env.MODE === 'test' ? [{ route: 'agents' as const, label: '代理', icon: User }] : []),
   { route: 'settings', label: '设置', icon: Settings },
 ];

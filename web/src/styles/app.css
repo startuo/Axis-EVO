@@ -168,6 +168,7 @@
 .sb-chip { padding: 1px 7px; font-size: var(--fs-label); }
 .unread-dot { flex: 0 0 auto; width: 5px; height: 5px; border-radius: 50%; background: var(--accent-warm); opacity: 0.72; }
 .sb-pin { position: absolute; right: 14px; width: 22px; height: 22px; opacity: 0; background: var(--bg-hover); }
+.sb-row-wrap:hover .sb-row, .sb-row-wrap:focus-within .sb-row { padding-right: 34px; }
 .sb-row-wrap:hover .sb-pin, .sb-pin:focus-visible { opacity: 1; }
 .sb-empty { margin: 2px 10px; padding: 5px 12px; color: var(--text-faint); font-size: var(--fs-label); }
 .sb-error { margin: 4px 12px; padding: 6px 10px; border-radius: var(--radius-sm); background: var(--accent-danger-soft); color: var(--accent-danger); font-size: var(--fs-label); }
@@ -249,7 +250,7 @@
   color: #4b4943;
 }
 .status-item { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
-.status-mono { font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status-mono { font-family: var(--font-mono); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .status-spacer { flex: 1; }
 .status-item.conn-open { color: var(--accent-success); }
 .status-item.conn-connecting { color: var(--accent-warn); }

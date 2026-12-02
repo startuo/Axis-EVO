@@ -1,5 +1,5 @@
 export const CATEGORY_NAMES = {
-  constraint: '约束', pitfall: '避坑', decision: '决定', preference: '偏好', fact: '事实',
+  constraint: '约束', pitfall: '避坑', decision: '决策', preference: '偏好', fact: '事实',
 } as const;
 
 export type Category = keyof typeof CATEGORY_NAMES;

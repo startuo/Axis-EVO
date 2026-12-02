@@ -228,7 +228,8 @@ html[data-ui-style='obsidian-prism'] .topbar {
 }
 
 html[data-ui-style='obsidian-prism'] .settings-view,
-html[data-ui-style='obsidian-prism'] .skills-view,
+html[data-ui-style='obsidian-prism'] .sk-view,
+html[data-ui-style='obsidian-prism'] .memory-view,
 html[data-ui-style='obsidian-prism'] .agents-view {
   background: var(--bg-base);
   -webkit-backdrop-filter: none;
@@ -236,22 +237,25 @@ html[data-ui-style='obsidian-prism'] .agents-view {
 }
 
 html[data-ui-style='obsidian-prism'] .msg-user-bubble {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-user-bubble) 100%, var(--prism-surface-top) 6%), var(--bg-user-bubble));
-  border: 1px solid var(--border-strong);
-  box-shadow: var(--shadow-card);
+  background: var(--bg-user-bubble);
+  border: 1px solid var(--border-subtle);
+  box-shadow: none;
 }
 
 html[data-ui-style='obsidian-prism'] .assistant-turn {
-  background: linear-gradient(180deg, color-mix(in srgb, var(--bg-elevated) 98%, transparent), color-mix(in srgb, var(--bg-elevated) 92%, var(--bg-base)));
-  border: 1px solid var(--border-subtle);
-  box-shadow: var(--shadow-card);
+  background: transparent;
+  border: none;
+  box-shadow: none;
 }
 
 html[data-ui-style='obsidian-prism'] .card,
 html[data-ui-style='obsidian-prism'] .artifact-card {
   background: var(--bg-elevated);
   border-color: var(--border-subtle);
-  box-shadow: var(--shadow-card);
+  box-shadow: none;
+}
+html[data-ui-style='obsidian-prism'] .artifact-card:hover {
+  border-color: var(--border-strong);
 }
 
 html[data-ui-style='obsidian-prism'] .suggest-chip {

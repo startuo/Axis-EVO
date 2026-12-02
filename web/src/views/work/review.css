@@ -71,7 +71,7 @@
   flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--fs-label);
   color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.rv-stat { flex: 0 0 auto; font-family: var(--font-mono); font-size: var(--fs-label); font-weight: 600; }
+.rv-stat { flex: 0 0 auto; font-family: var(--font-mono); font-size: var(--fs-label); font-weight: 600; font-variant-numeric: tabular-nums; }
 .rv-stat.add { color: var(--accent-success); }
 .rv-stat.del { color: var(--accent-danger); }
 .rv-file-actions { display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto; }
@@ -107,7 +107,7 @@
 .rv-line.del:hover { background: var(--bg-hover); }
 .rv-ln {
   flex: 0 0 38px; padding: 0 6px; text-align: right; color: var(--text-faint);
-  font-size: var(--fs-label); line-height: inherit; user-select: none;
+  font-size: var(--fs-label); font-variant-numeric: tabular-nums; line-height: inherit; user-select: none;
   border-right: 1px solid var(--border-subtle);
 }
 .rv-line .rv-ln:first-child { border-right: none; }

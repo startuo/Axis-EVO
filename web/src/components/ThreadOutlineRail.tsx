@@ -1,7 +1,7 @@
 /**
- * 长对话右侧会话大纲导轨 + Alt+↑ / Alt+↓ 上下轮次快跳：
- * - 当用户轮次 >= 2 时在对话区右侧呈现极细刻度导轨（零遮挡）
- * - 悬停预展、点击钉住展开紧凑提问大纲浮层，Esc 或点击外部收回
+ * 长对话左侧会话大纲导轨 + Alt+↑ / Alt+↓ 上下轮次快跳（对齐 Codex / Antigravity 左侧定位）：
+ * - 当用户轮次 >= 2 时在主对话区左侧呈现极细刻度导轨（不遮挡正文与气泡）
+ * - 悬停预展、点击钉住向右展开紧凑提问大纲浮层，Esc 或点击外部收回
  * - 焦点位于输入框（input / textarea / contenteditable）时放行 Alt+↑/↓，绝不抢编辑快捷键
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react';

@@ -67,8 +67,10 @@ function toolStatus(status: string): ToolStatus {
   return 'failed';
 }
 
-type TurnRecord = { profileId: string; task: Task; lastAssistant: string;
+type TurnRecord = { profileId: string; task: Task; lastAssistant: string; lastAssistantItemId?: string; silentTask?: boolean;
   decision?: TurnDecision; delivery?: RecordValue; criteria?: TurnDecision['criteria'] };
+
+const SILENT_HOST_COMMANDS = new Set(['remember', 'forget', 'memory', 'compact']);
 
 export class ConversationProjection {
   cursor = 0;
@@ -133,25 +135,36 @@ export class ConversationProjection {
     };
     if (kind === 'turn') {
       const prompt = text(payload.prompt);
+      const command = agentCommand.safeParse(payload.command);
+      const silentTask = command.success && SILENT_HOST_COMMANDS.has(command.data);
       const task: Task = { id: turnId, sessionId, workspacePath: this.session.workspacePath,
         title: prompt.slice(0, 300), status: 'pending', steps: [], createdAt, updatedAt: createdAt };
-      this.turns.set(turnId, { profileId: text(object(payload.profile).id), task, lastAssistant: '' });
-      const command = agentCommand.safeParse(payload.command);
+      this.turns.set(turnId, { profileId: text(object(payload.profile).id), task, lastAssistant: '', silentTask });
       const images = array(payload.images).slice(0, 4).map(entry => turnImage.safeParse(entry))
         .flatMap(result => result.success && result.data.turnId === turnId ? [result.data] : []);
       append({ ...start, kind: 'message', role: 'user', text: prompt, metadata: { ...start.metadata,
         ...(command.success ? { command: command.data } : {}), ...(images.length ? { images } : {}) } });
-      output.push({ type: 'task.updated', task });
+      if (!silentTask) output.push({ type: 'task.updated', task });
     } else if (kind === 'started') {
       if (turn) {
         turn.task = { ...turn.task, status: 'running', updatedAt: createdAt };
-        output.push({ type: 'task.updated', task: turn.task });
+        if (!turn.silentTask) output.push({ type: 'task.updated', task: turn.task });
       }
       output.push({ type: 'turn.started', sessionId, turnId });
     } else if (kind === 'assistant') {
-      const answer = text(object(payload.message).content);
+      const msg = object(payload.message);
+      const reasoning = [payload.reasoning, msg.reasoning, msg.reasoning_content]
+        .map((candidate) => text(candidate).trim())
+        .find((candidate) => candidate.length > 0);
+      if (reasoning) {
+        append({ ...start, id: `${id}-reasoning`, kind: 'reasoning', text: reasoning });
+      }
+      const answer = text(msg.content);
       if (answer) {
-        if (turn) turn.lastAssistant = answer;
+        if (turn) {
+          turn.lastAssistant = answer;
+          turn.lastAssistantItemId = id;
+        }
         append({ ...start, kind: 'message', role: 'assistant', text: answer });
       }
     } else if (kind === 'tool_intent') {
@@ -237,15 +250,27 @@ export class ConversationProjection {
       const decision: TurnDecision | undefined = status === 'unknown'
         ? { status: 'UNKNOWN', code: code || 'TOOL_OUTCOME_UNKNOWN' }
         : code === 'TOOL_FAILURE_CIRCUIT_BREAKER' || code === 'SEMANTIC_STALL_DETECTED' ? turn?.decision : undefined;
+      const basis = text(payload.completionBasis);
+      const memoryCommand: 'remember' | 'forget' | 'memory' | undefined = basis === 'HOST_MEMORY_REMEMBER'
+        ? 'remember'
+        : basis === 'HOST_MEMORY_FORGET'
+          ? 'forget'
+          : basis === 'HOST_MEMORY_MEMORY'
+            ? 'memory'
+            : undefined;
       if (decision) {
         append({ ...start, kind: 'message', role: 'assistant', text: '',
           metadata: { ...start.metadata, decision } });
       } else if (answer && answer !== turn?.lastAssistant) {
-        const basis = text(payload.completionBasis);
-        const command = basis === 'HOST_MEMORY_REMEMBER' ? 'remember' : basis === 'HOST_MEMORY_FORGET' ? 'forget'
-          : basis === 'HOST_MEMORY_MEMORY' ? 'memory' : undefined;
         append({ ...start, kind: 'message', role: 'assistant', text: answer,
-          ...(command && { metadata: { ...start.metadata, command } }) });
+          ...(memoryCommand && { metadata: { ...start.metadata, command: memoryCommand } }) });
+      } else if (answer && memoryCommand && turn?.lastAssistantItemId) {
+        const existing = this.items.get(turn.lastAssistantItemId);
+        if (existing) {
+          const patch = { metadata: { ...existing.metadata, command: memoryCommand } };
+          this.items.set(existing.id, { ...existing, ...patch });
+          output.push({ type: 'item.updated', sessionId, itemId: existing.id, patch });
+        }
       } else if (!answer && code && status !== 'cancelled') {
         append({ ...start, kind: 'error', error: code });
       }
@@ -255,7 +280,7 @@ export class ConversationProjection {
         if (turn.task.taskContract?.status === 'PENDING') {
           turn.task.taskContract = { ...turn.task.taskContract, status: 'UNVERIFIED' };
         }
-        output.push({ type: 'task.updated', task: turn.task });
+        if (!turn.silentTask) output.push({ type: 'task.updated', task: turn.task });
       }
       if (status) output.push({ type: 'turn.completed', sessionId, turnId, status, code,
         circuitBreaker: decision?.status === 'TRIPPED' ? decision : undefined, deliveryValidation: turn?.delivery });

@@ -1,14 +1,15 @@
 /**
  * Task detail: activity, diff, files and session evidence.
  */
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { motion, useReducedMotion } from 'framer-motion';
 import { ArrowLeft, FolderOpen, GitBranch, MessageCircle, X } from 'lucide-react';
 import type { GitBranchResult, Session, Task, Workspace } from '@axis/protocol';
 import { useConversation, type ConversationHook } from '../../hooks/useConversation';
 import { useSocket, useSocketEvent } from '../../hooks/useSocket';
+import { extractArtifacts } from '../../lib/artifacts';
+import { workspaceFileLink, type FileSelection } from '../../lib/filePreview';
 import { springSnappy } from '../../lib/motion';
-import type { FileSelection } from '../../lib/filePreview';
 import { ActivityTab } from './ActivityTab';
 import { DiffTab } from './DiffTab';
 import { FilesTab } from './FilesTab';
@@ -41,11 +42,12 @@ export interface TaskDetailProps {
   onBack: () => void;
   onClose?: () => void;
   conversation?: ConversationHook;
+  compactHeader?: boolean;
   openEvidenceAt?: number;
   requestedFile?: FileSelection;
 }
 
-export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, onClose, conversation, openEvidenceAt, requestedFile }: TaskDetailProps) {
+export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, onClose, conversation, compactHeader = false, openEvidenceAt, requestedFile }: TaskDetailProps) {
   const sessionId = session?.id ?? task?.sessionId ?? null;
   const workspacePath = session?.workspacePath ?? task?.workspacePath ?? null;
   const workspace =
@@ -58,15 +60,42 @@ export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, on
   const conv = conversation ?? standaloneConversation;
   const { request } = useSocket();
   const reduce = useReducedMotion();
-  const [tab, setTab] = useState<WorkTab>(requestedFile ? 'files' : 'diff');
+  const diffCount = conv.items.filter((i) => i.kind === 'diff').length;
+  const firstArtifactPath = useMemo(() => {
+    if (conv.loading) return null;
+    for (const item of conv.items) {
+      if (sessionId && item.sessionId !== sessionId) continue;
+      if (item.kind !== 'tool_result' && item.kind !== 'tool_call') continue;
+      for (const artifact of extractArtifacts(item.data)) {
+        if (!artifact.document && !artifact.id) continue;
+        const safePath = workspaceFileLink(artifact.path);
+        if (safePath) return safePath;
+      }
+    }
+    return null;
+  }, [conv.loading, conv.items, sessionId]);
+  const preferFilesTab = import.meta.env.MODE !== 'test' && !openEvidenceAt && diffCount === 0 && firstArtifactPath !== null;
+  const userPickedTabRef = useRef(false);
+  const [tab, setTab] = useState<WorkTab>(requestedFile || preferFilesTab ? 'files' : 'diff');
   const [terminalMounted, setTerminalMounted] = useState(false);
   const [branch, setBranch] = useState<GitBranchResult | null>(null);
   useEffect(() => {
-    if (openEvidenceAt) setTab('evidence');
+    if (openEvidenceAt) {
+      userPickedTabRef.current = true;
+      setTab('evidence');
+    }
   }, [openEvidenceAt]);
   useEffect(() => {
-    if (requestedFile) setTab('files');
+    if (requestedFile) {
+      userPickedTabRef.current = true;
+      setTab('files');
+    }
   }, [requestedFile]);
+  useEffect(() => {
+    if (preferFilesTab && !userPickedTabRef.current && tab === 'diff') {
+      setTab('files');
+    }
+  }, [preferFilesTab, tab]);
 
   // Current git branch for the header chip; silent when the workspace is not
   // a repository (or git is unavailable). Refreshed when a turn completes.
@@ -88,12 +117,19 @@ export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, on
   });
 
   const title = task?.title ?? session?.title ?? '工作';
-  const statusMeta = task ? TASK_STATUS_META[task.status] : session ? SESSION_STATUS_META[session.status] : null;
+  const rawStatusMeta = task ? TASK_STATUS_META[task.status] : session ? SESSION_STATUS_META[session.status] : null;
+  const statusMeta = !task && session?.status === 'idle' ? null : rawStatusMeta;
   const done = task?.steps.filter((s) => s.status === 'done').length ?? 0;
-  const diffCount = conv.items.filter((i) => i.kind === 'diff').length;
   const contract = task ? task.taskContract : session?.taskContract;
+  const showStandaloneTitle = !compactHeader;
+  const autoArtifactFile = useMemo<FileSelection | undefined>(
+    () => (preferFilesTab && firstArtifactPath ? { path: firstArtifactPath, serial: 0 } : undefined),
+    [preferFilesTab, firstArtifactPath],
+  );
+  const effectiveRequestedFile = requestedFile ?? autoArtifactFile;
 
   const selectTab = (key: WorkTab) => {
+    userPickedTabRef.current = true;
     setTab(key);
     if (key === 'terminal') setTerminalMounted(true);
   };
@@ -101,18 +137,14 @@ export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, on
   return (
     <section className="work-detail" aria-label="任务详情">
       <div className="work-detail-head">
-        <button className="icon-button" aria-label="返回工作列表" title="返回" onClick={onBack}>
-          <ArrowLeft size={16} aria-hidden />
-        </button>
+        {showStandaloneTitle && (
+          <button className="icon-button" aria-label="返回工作列表" title="返回" onClick={onBack}>
+            <ArrowLeft size={16} aria-hidden />
+          </button>
+        )}
         <div className="work-detail-title">
-          <h2>{title}</h2>
-          <div className="work-detail-meta">
-            {statusMeta && (
-              <span className={`chip ${statusMeta.cls}`}>
-                {statusMeta.live && <span className="pulse-dot" aria-hidden />}
-                {statusMeta.label}
-              </span>
-            )}
+          {showStandaloneTitle && <h2>{title}</h2>}
+          <div className={`work-detail-meta${showStandaloneTitle ? '' : ' compact'}`}>
             {workspace && (
               <span className="work-ws" title={workspace.path}>
                 <FolderOpen size={12} aria-hidden /> {workspace.name}
@@ -123,8 +155,14 @@ export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, on
                 <GitBranch size={11} aria-hidden /> {branch.current ?? 'detached'}
               </span>
             )}
+            {statusMeta && (
+              <span className={`chip ${statusMeta.cls}`}>
+                {statusMeta.live && <span className="pulse-dot" aria-hidden />}
+                {statusMeta.label}
+              </span>
+            )}
             {task && task.steps.length > 0 && (
-              <span className="chip muted">{done}/{task.steps.length} 步骤</span>
+              <span className="chip muted work-step-count">{done}/{task.steps.length} 步骤</span>
             )}
           </div>
         </div>
@@ -135,7 +173,7 @@ export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, on
           </button>
         )}
         {onClose && <button className="icon-button work-close-review" type="button" onClick={onClose}
-          aria-label="关闭审查面板" title="关闭审查面板"><X size={16} aria-hidden /></button>}
+          aria-label="关闭审查面板" title="关闭审查面板"><X size={15} aria-hidden /></button>}
       </div>
 
       {contract && (
@@ -175,7 +213,7 @@ export function TaskDetail({ task, session, workspaces, onOpenInChat, onBack, on
         {tab === 'activity' && <ActivityTab task={task} sessionId={sessionId} conv={conv} />}
         {tab === 'diff' && <DiffTab items={conv.items} workspaceId={workspaceId} sessionId={sessionId} writeAuthorized={workspace?.mode !== 'read-only' && workspaceId !== null} />}
         {tab === 'files' && <FilesTab key={workspaceId} workspaceId={workspaceId} workspacePath={workspacePath}
-          sessionId={sessionId} requestedFile={requestedFile} />}
+          sessionId={sessionId} requestedFile={effectiveRequestedFile} />}
         {tab === 'evidence' && (
           <Suspense fallback={<div className="empty-card" role="status">正在加载证据…</div>}>
             <EvidenceDrawer workspaceId={workspaceId} sessionId={sessionId} />

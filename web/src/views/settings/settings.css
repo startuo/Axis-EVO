@@ -2,7 +2,7 @@
 
 .settings-view {
   height: 100%; display: flex; flex-direction: column; min-height: 0;
-  background: color-mix(in srgb, var(--bg-base) 64%, transparent);
+  background: color-mix(in srgb, var(--bg-base) 82%, transparent);
   -webkit-backdrop-filter: blur(8px);
   backdrop-filter: blur(8px);
 }
@@ -41,7 +41,7 @@
 .set-section-desc { margin: 4px 0 0; color: var(--text-muted); font-size: var(--fs-ui); line-height: 1.6; }
 
 /* ---- cards & forms ---- */
-.set-card { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); padding: 16px; box-shadow: var(--shadow-card); }
+.set-card { background: var(--bg-elevated); border: 1px solid var(--border-subtle); border-radius: var(--radius-card); padding: 16px; }
 .set-card-title { margin: 0 0 12px; font-size: var(--fs-ui); font-weight: 600; }
 .set-card-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .set-card-head .set-card-title { margin: 0; }

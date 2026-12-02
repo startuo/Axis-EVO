@@ -1,6 +1,6 @@
 /** Verified artifact actions and workspace preview. */
 import { useCallback, useState } from 'react';
-import { AtSign, Copy, Download, FileSpreadsheet, FileText, PanelRight, Presentation } from 'lucide-react';
+import { AtSign, CheckCircle2, Copy, Download, FileSpreadsheet, FileText, PanelRight, Presentation } from 'lucide-react';
 import type { Artifact } from '../lib/artifacts';
 import { baseName, formatBytes } from '../lib/format';
 import { workspaceFileLink } from '../lib/filePreview';
@@ -37,14 +37,27 @@ export function ArtifactCard({ artifact, onOpenFile, onReferenceFile }: {
       id: 'reference', label: '作为 @引用 填入输入框', icon: AtSign, onSelect: () => onReferenceFile(artifact.path),
     }] : []),
   ];
+  const displayTitle = artifact.label ?? baseName(artifact.path);
+  const showPath = artifact.path !== displayTitle;
   const content = <>
-    <span className="artifact-title">{artifact.label ?? baseName(artifact.path)}</span>
-    <span className="artifact-path" title={artifact.path}>{artifact.path}</span>
-    {document?.summary && <span className="artifact-summary">{document.summary}</span>}
-    {(details || artifact.sha256) && <span className="artifact-meta">
-      {details && <span>{details}</span>}
-      {artifact.sha256 && <span title={`SHA-256 ${artifact.sha256}`}>SHA-256 {artifact.sha256.slice(0, 12)}</span>}
-    </span>}
+    <span className="artifact-head-row">
+      <span className="artifact-title">{displayTitle}</span>
+      {document && <span className="artifact-format">{document.format.toUpperCase()}</span>}
+      {artifact.sha256 && (
+        <span className="artifact-verified" title={`已通过字节校验 SHA-256 ${artifact.sha256}`}>
+          <CheckCircle2 size={12} aria-hidden />
+          <span>已核验</span>
+          <span className="sr-only">SHA-256 {artifact.sha256.slice(0, 12)}</span>
+        </span>
+      )}
+    </span>
+    {(showPath || document?.summary || details) && (
+      <span className="artifact-meta">
+        {showPath && <span className="artifact-path" title={artifact.path}>{artifact.path}</span>}
+        {document?.summary && <span className="artifact-summary">{document.summary}</span>}
+        {details && <span className="artifact-details">{details}</span>}
+      </span>
+    )}
   </>;
   return (
     <div className="card artifact-card" onContextMenu={(event) => {
@@ -56,15 +69,16 @@ export function ArtifactCard({ artifact, onOpenFile, onReferenceFile }: {
       const rect = event.currentTarget.getBoundingClientRect();
       setMenuPosition({ x: rect.left + 12, y: rect.top + 12 });
     }}>
-      <Icon size={17} className="tool-icon" aria-hidden />
+      <Icon size={16} className="tool-icon" aria-hidden />
       {path ? <button className="artifact-main artifact-open" type="button" onClick={() => onOpenFile?.(path)}
         aria-label={`预览 ${artifact.path}`}>{content}</button> : <span className="artifact-main">{content}</span>}
-      {document && <span className="chip muted">{document.format.toUpperCase()}</span>}
-      {artifact.id && <a className="icon-button" href={`/api/runtime/agent/artifacts/${artifact.id}/download`}
-        download={baseName(artifact.path)} title="下载已验证产物" aria-label={`下载 ${artifact.path}`}><Download size={14} aria-hidden /></a>}
-      <button className="icon-button" aria-label={`复制路径 ${artifact.path}`} title="复制路径" onClick={copyPath}>
-        <Copy size={13} aria-hidden />
-      </button>
+      <span className="artifact-actions">
+        {artifact.id && <a className="icon-button" href={`/api/runtime/agent/artifacts/${artifact.id}/download`}
+          download={baseName(artifact.path)} title="下载已验证产物" aria-label={`下载 ${artifact.path}`}><Download size={14} aria-hidden /></a>}
+        <button className="icon-button" aria-label={`复制路径 ${artifact.path}`} title="复制路径" onClick={copyPath}>
+          <Copy size={13} aria-hidden />
+        </button>
+      </span>
       <ContextActionMenu position={menuPosition} actions={actions} onClose={closeMenu} />
     </div>
   );

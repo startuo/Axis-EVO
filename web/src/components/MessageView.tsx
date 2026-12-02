@@ -1,5 +1,5 @@
 /** Renders one transcript item by kind: messages, reasoning, tools, diffs, plans, errors. */
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { Brain, Check, ChevronRight } from 'lucide-react';
 import type { Item, TurnImage } from '@axis/protocol';
@@ -102,16 +102,63 @@ function UserMessage({ item }: { item: Item }) {
 }
 
 type FileAction = (path: string) => void;
+type MemoryCommand = 'remember' | 'forget' | 'memory';
+const MEMORY_ID_RE = /^mem_[a-f0-9]{16,}$/;
+
+function inferMemoryReceiptCommand(text: string): MemoryCommand | undefined {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) return undefined;
+    const obj = parsed as Record<string, unknown>;
+    if (
+      obj.status === 'ambiguous'
+      && Array.isArray(obj.candidateIds)
+      && obj.candidateIds.length > 0
+      && obj.candidateIds.every((v) => typeof v === 'string' && MEMORY_ID_RE.test(v))
+    ) {
+      return 'forget';
+    }
+    if (typeof obj.memoryId === 'string' && MEMORY_ID_RE.test(obj.memoryId)) {
+      if (obj.status === 'tombstoned' || Array.isArray(obj.invalidatedSnapshotIds)) return 'forget';
+      if (obj.status === 'confirmed' && (typeof obj.summary === 'string' || obj.scope === 'workspace' || obj.scope === 'global')) {
+        return 'remember';
+      }
+    }
+    const keys = Object.keys(obj);
+    if (
+      keys.length === 2
+      && 'snapshot' in obj
+      && typeof obj.pendingCount === 'number'
+      && (obj.snapshot === null || (typeof obj.snapshot === 'object' && !Array.isArray(obj.snapshot)))
+    ) {
+      return 'memory';
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
 
 function AssistantMessage({ item, onOpenFile }: { item: Item; onOpenFile?: FileAction }) {
   const containerRef = useRef<HTMLDivElement>(null);
   const { uiStyle, motionTier } = useAppearanceState();
   const text = item.text ?? '';
-  const command = item.metadata?.command;
+  const rawCommand = item.metadata?.command;
+  const inferredCommand = useMemo(
+    () => (rawCommand === 'remember' || rawCommand === 'forget' || rawCommand === 'memory' || item.streaming
+      ? undefined
+      : inferMemoryReceiptCommand(text)),
+    [rawCommand, item.streaming, text],
+  );
+  const memoryCommand: MemoryCommand | undefined = rawCommand === 'remember' || rawCommand === 'forget' || rawCommand === 'memory'
+    ? rawCommand
+    : inferredCommand;
   return (
     <div className="msg-assistant" ref={containerRef}>
-      {command === 'remember' || command === 'forget' || command === 'memory'
-        ? <Suspense fallback={null}><MemoryReceipt command={command} text={text} /></Suspense>
+      {memoryCommand
+        ? <Suspense fallback={null}><MemoryReceipt command={memoryCommand} text={text} /></Suspense>
         : <Markdown text={text} onOpenFile={onOpenFile} />}
       {item.streaming && <span className="stream-cursor" aria-hidden />}
       {item.streaming && uiStyle === 'obsidian-prism' && motionTier === 'standard' &&
@@ -120,8 +167,8 @@ function AssistantMessage({ item, onOpenFile }: { item: Item; onOpenFile?: FileA
   );
 }
 
-export function MessageView({ item, onOpenFile, onReferenceFile }: {
-  item: Item; onOpenFile?: FileAction; onReferenceFile?: FileAction;
+export function MessageView({ item, onOpenFile, onReferenceFile, collapsiblePlan }: {
+  item: Item; onOpenFile?: FileAction; onReferenceFile?: FileAction; collapsiblePlan?: boolean;
 }) {
   switch (item.kind) {
     case 'message':
@@ -149,7 +196,7 @@ export function MessageView({ item, onOpenFile, onReferenceFile }: {
     case 'diff':
       return <DiffCard item={item} />;
     case 'plan':
-      return <PlanCard item={item} />;
+      return <PlanCard item={item} collapsibleWhenDone={collapsiblePlan} />;
     case 'error':
       return <TurnError error={item.error ?? item.text} />;
     default:

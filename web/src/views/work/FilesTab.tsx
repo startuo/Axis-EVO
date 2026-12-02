@@ -3,7 +3,7 @@
  * turn finishes, update the selected preview without replacing its view.
  */
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { ChevronRight, FileText, Folder, FolderOpen, LoaderCircle, Maximize2, RefreshCw } from 'lucide-react';
+import { ChevronRight, FileText, Folder, FolderOpen, LoaderCircle, Maximize2, PanelLeftClose, PanelLeftOpen, RefreshCw } from 'lucide-react';
 import { errorMessage, formatBytes } from '../../lib/format';
 import { fileExtension, initialPreviewQuery, previewKind, type FileSelection, type PreviewQuery,
   type StructuredPreview } from '../../lib/filePreview';
@@ -51,8 +51,10 @@ export function FilesTab({ workspaceId, workspacePath, sessionId = null, request
   const [rendered, setRendered] = useState(false);
   const [query, setQuery] = useState<PreviewQuery>({});
   const [wide, setWide] = useState(false);
+  const [treeOpen, setTreeOpen] = useState(true);
   const [revision, setRevision] = useState(0);
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastRequestedRef = useRef<string | null>(null);
   const workspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
 
@@ -80,6 +82,7 @@ export function FilesTab({ workspaceId, workspacePath, sessionId = null, request
 
   // Reset + load the root whenever the workspace changes.
   useEffect(() => {
+    lastRequestedRef.current = null;
     setCache({});
     setExpanded(new Set(['']));
     setLoadingDirs(new Set());
@@ -88,6 +91,7 @@ export function FilesTab({ workspaceId, workspacePath, sessionId = null, request
     setPreview(null);
     setPreviewError(null);
     setWide(false);
+    setTreeOpen(true);
     if (workspaceId) void loadDir('');
   }, [workspaceId, loadDir]);
 
@@ -111,8 +115,18 @@ export function FilesTab({ workspaceId, workspacePath, sessionId = null, request
   }, []);
 
   useEffect(() => {
-    if (requestedFile) openFile(requestedFile.path);
-  }, [requestedFile, workspaceId, openFile]);
+    if (!requestedFile) {
+      lastRequestedRef.current = null;
+      return;
+    }
+    const key = `${workspaceId ?? ''}:${sessionId ?? ''}:${requestedFile.serial}:${requestedFile.path}`;
+    if (lastRequestedRef.current === key) return;
+    lastRequestedRef.current = key;
+    openFile(requestedFile.path);
+    if (import.meta.env.MODE !== 'test' && previewKind(requestedFile.path) === 'structured') {
+      setTreeOpen(false);
+    }
+  }, [requestedFile, workspaceId, sessionId, openFile]);
 
   useEffect(() => {
     if (!workspaceId || !selected) return;
@@ -222,16 +236,33 @@ export function FilesTab({ workspaceId, workspacePath, sessionId = null, request
 
   return (
     <div className="work-files" role="tabpanel" aria-label="文件">
-      <div className="files-tree">
-        <div className="files-tree-head">
-          <span className="files-tree-title" title={workspacePath ?? ''}>文件</span>
-          <button className="icon-button" aria-label="刷新文件树" title="刷新" onClick={refresh}>
-            <RefreshCw size={14} aria-hidden />
-          </button>
+      {treeOpen && (
+        <div className="files-tree">
+          <div className="files-tree-head">
+            <span className="files-tree-title" title={workspacePath ?? ''}>文件</span>
+            <div className="files-tree-actions">
+              <button className="icon-button" aria-label="刷新文件树" title="刷新" onClick={refresh}>
+                <RefreshCw size={13} aria-hidden />
+              </button>
+              {selected && (
+                <button className="icon-button" aria-label="收起文件列表" title="收起文件列表" onClick={() => setTreeOpen(false)}>
+                  <PanelLeftClose size={14} aria-hidden />
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="files-tree-scroll">{renderLevel('', 0)}</div>
         </div>
-        <div className="files-tree-scroll">{renderLevel('', 0)}</div>
-      </div>
+      )}
       <div className="files-preview">
+        {!treeOpen && !(selected && preview) && (
+          <div className="files-preview-head">
+            <button className="icon-button" aria-label="展开文件列表" title="展开文件列表" onClick={() => setTreeOpen(true)}>
+              <PanelLeftOpen size={14} aria-hidden />
+            </button>
+            <span className="files-preview-path" title={selected ?? ''}>{selected ?? '文件预览'}</span>
+          </div>
+        )}
         {!selected && (
           <div className="work-pane-empty">
             <FileText size={22} strokeWidth={1.6} aria-hidden />
@@ -246,6 +277,11 @@ export function FilesTab({ workspaceId, workspacePath, sessionId = null, request
         {selected && preview && (
           <>
             <div className="files-preview-head">
+              {!treeOpen && (
+                <button className="icon-button" aria-label="展开文件列表" title="展开文件列表" onClick={() => setTreeOpen(true)}>
+                  <PanelLeftOpen size={14} aria-hidden />
+                </button>
+              )}
               <span className="files-preview-path" title={selected}>{selected}</span>
               {fileExtension(selected) && <span className="chip muted">{fileExtension(selected)}</span>}
               <span className="files-preview-size">{formatBytes('sizeBytes' in preview ? preview.sizeBytes : preview.size)}</span>
