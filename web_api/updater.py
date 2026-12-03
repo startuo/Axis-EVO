@@ -21,7 +21,12 @@ from .schemas import ApiError, no_redirected_parents, strict_json
 
 MAX_INSTALLER_BYTES = 128 * 1024 * 1024
 _MAX_FEED_BYTES = 64 * 1024
-_LEGACY_VERSIONS = {'0.1.0 Preview M9.5':(0,1,0,95), RELEASE['version']:tuple(RELEASE['versionTuple'])}
+_LEGACY_VERSIONS = {
+    '0.1.0 Preview M9.5': (0, 1, 0, 95),
+    '0.1.0 Preview M10': (0, 1, 0, 100),
+    '0.1.0 Preview M10.1': (0, 1, 0, 101),
+    RELEASE['version']: tuple(RELEASE['versionTuple']),
+}
 _INSTALLER = re.compile(r'Axis-Evo-[0-9]+\.[0-9]+\.[0-9]+-Preview-M[0-9]+(?:\.[0-9]+)?-Setup\.exe\Z')
 _VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+ Preview M[0-9]+(?:\.[0-9]+)?\Z')
 _HASH = re.compile(r'[a-f0-9]{64}\Z')

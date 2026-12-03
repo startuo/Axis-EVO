@@ -9,8 +9,15 @@ type Scale = Omit<OfflineScale, 'arms'> & {
       providerPromptTokens: number | null;
     }>;
 };
+type M10ErrorAnalysis = {
+  retrievalPrecisionPct: number;
+  perSessionToolHopLimit: number;
+  mediumPromptTokensSaved: number;
+  mediumUncachedEffectiveReductionPct: number;
+};
 
-export const evidenceData: Omit<Evidence, 'm10Memory'> & {
+export const evidenceData: Omit<Evidence, 'm10Memory' | 'errorAnalysis'> & {
   m10Memory: { live: boolean; standard: Scale; medium: Scale };
+  errorAnalysis: M10ErrorAnalysis | null;
 } = data;
 export const percent = (value: number) => `${(100 * value).toFixed(2)}%`;

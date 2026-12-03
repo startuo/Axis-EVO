@@ -28,16 +28,18 @@ function CacheCurve() {
 
 function ScaleEvidence() {
   const [selected, setSelected] = useState<'standard' | 'medium'>('standard');
-  const current = evidence.m10Memory[selected];
-  const live = evidence.m10Memory.live && current.live;
+  const { m10Memory, errorAnalysis } = evidence;
+  const current = m10Memory[selected];
+  const live = m10Memory.live && current.live;
   const { G1, G2 } = current.arms;
   const providerNet = live && G1.providerPromptTokens != null && G2.providerPromptTokens != null
     ? G1.providerPromptTokens - G2.providerPromptTokens : null;
   const net = providerNet ?? current.offlineNetSavings;
+  const mediumAnalysis = live && selected === 'medium' ? errorAnalysis : null;
   return <>
     <div className="thesis-legend">
       {(['standard', 'medium'] as const).map(scale => <button key={scale} className="button" aria-pressed={scale === selected}
-        onClick={() => setSelected(scale)}>{scale === 'standard' ? 'Standard' : 'Medium'} / {evidence.m10Memory[scale].noiseItemsPerCorpus} 噪声</button>)}
+        onClick={() => setSelected(scale)}>{scale === 'standard' ? 'Standard' : 'Medium'} / {m10Memory[scale].noiseItemsPerCorpus} 噪声</button>)}
     </div>
     <p className="thesis-state">{live ? `LIVE VERIFIED / ${current.externalRequests} 次请求` : 'OFFLINE DRY-RUN / 供应商 Cache 未实测'}</p>
     <div className="thesis-table-wrap"><table>
@@ -49,6 +51,17 @@ function ScaleEvidence() {
       </tr>)}</tbody>
     </table></div>
     <p>{providerNet === null ? '离线口径' : '真实输入'}下 G2 相对 G1 {net < 0 ? '多用' : '节省'} {Math.abs(net).toLocaleString()} Token。</p>
+    {mediumAnalysis && G1.providerPromptTokens != null && G1.providerPromptTokens > 0 && (
+      <p>Medium 档 G2 相对 G1 的 Prompt Tokens 降低{' '}
+        <strong>{(100 * mediumAnalysis.mediumPromptTokensSaved / G1.providerPromptTokens).toFixed(1)}%</strong>，
+        非缓存输入降低 <strong>{mediumAnalysis.mediumUncachedEffectiveReductionPct.toFixed(1)}%</strong>。</p>
+    )}
+    {live && errorAnalysis && <details className="thesis-trace-table">
+      <summary>G2 未通过案例分析</summary>
+      <p>本档 {G2.total - G2.passed}/{G2.total} 个 G2 案例未通过。
+        两档所有未通过案例的记忆检索精度均为 {errorAnalysis.retrievalPrecisionPct}%，
+        但都因重复只读核验耗尽了每会话 {errorAnalysis.perSessionToolHopLimit} 步工具调用预算。</p>
+    </details>}
     <p>通过 {Object.values(current.adversarial).filter(Boolean).length}/3 项安全不变量。检查覆盖工作区前置过滤、遗忘文本不在记忆索引以及防复活。</p>
   </>;
 }
@@ -84,7 +97,9 @@ export default function ThesisEvidence() {
     </section>
     <div className="thesis-panels">
       <section><p className="thesis-kicker">M8.6 / qwen4-max</p><h2>服务端 KV Prompt Cache</h2><CacheCurve /></section>
-      <section><p className="thesis-kicker">M10 / 三臂对照</p><h2>双规模记忆消融</h2><ScaleEvidence /></section>
+      <section><p className="thesis-kicker">M10 / 三臂对照{evidence.m10Memory.live &&
+        ` / ${evidence.m10Memory.standard.externalRequests + evidence.m10Memory.medium.externalRequests} 次真实调用`}</p>
+        <h2>双规模记忆消融</h2><ScaleEvidence /></section>
     </div>
     <section className="thesis-trace">
       <p className="thesis-kicker">{evidence.humanHabitLive.live ? 'LIVE VERIFIED / qwen4-max' : '实证状态待核验'}</p>

@@ -28,6 +28,11 @@ const scale = row => ({
     providerCacheHitRate: optional(arm.providerCacheHitRate),
   })),
 });
+const analysis = raw.errorAnalysis;
+const overRetrieval = analysis?.m10LiveOverRetrievalFinding.match(
+  /achieved (\d+(?:\.\d+)?)% memory retrieval precision .*?hit the (\d+)-hop per-session tool budget/,
+);
+if (analysis && !overRetrieval) throw new TypeError('Invalid M10 live error analysis');
 const human = raw.humanHabitLive;
 const turn = predicate => {
   const entry = human.turns.find(predicate);
@@ -61,6 +66,11 @@ const output = {
     standard: scale(raw.m10Memory.standard),
     medium: scale(raw.m10Memory.medium),
   },
+  errorAnalysis: analysis ? {
+    retrievalPrecisionPct: Number(overRetrieval[1]),
+    perSessionToolHopLimit: Number(overRetrieval[2]),
+    ...fields(analysis.m10LiveScaleInflection, ['mediumPromptTokensSaved', 'mediumUncachedEffectiveReductionPct']),
+  } : null,
   humanHabitLive: {
     live: human.mode === 'live' && human.modelId === 'qwen4-max',
     trace,

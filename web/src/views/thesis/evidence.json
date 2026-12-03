@@ -138,6 +138,12 @@
       }
     }
   },
+  "errorAnalysis": {
+    "retrievalPrecisionPct": 100,
+    "perSessionToolHopLimit": 12,
+    "mediumPromptTokensSaved": 351384,
+    "mediumUncachedEffectiveReductionPct": 80.42
+  },
   "humanHabitLive": {
     "live": true,
     "trace": [
