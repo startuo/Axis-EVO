@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0 Preview M12",
-  "versionTuple": [0, 1, 0, 120],
+  "version": "0.2.0-preview.1",
+  "versionTuple": [0, 2, 0, 1],
   "channel": "preview",
-  "tag": "M12",
-  "releaseNotes": "M12 adds frozen workspace instructions, safe read-only previews, Skill health review and numeric preview update support."
+  "tag": "v0.2.0-preview.1",
+  "releaseNotes": "0.2.0-preview.1 introduces a frameless Electron desktop shell with an integrated command bar, a custom branded Windows installer, and DSH-style free model endpoint, OS-keychain API key, and proxy configuration."
 }

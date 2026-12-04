@@ -1,9 +1,10 @@
 /** 工作区：授权路径+模式、列表、切换模式、移除。 */
 import { useState } from 'react';
-import { FolderLock, LoaderCircle, Plus, Trash2 } from 'lucide-react';
+import { FolderLock, FolderOpen, LoaderCircle, Plus, Trash2 } from 'lucide-react';
 import type { PermissionMode, VerifierMode, Workspace } from '@axis/protocol';
 import { PermissionChip } from '../../../components/PermissionChip';
 import { useToast } from '../../../components/Toasts';
+import { getAxisDesktop } from '../../../lib/desktopBridge';
 import { MODE_LABEL, MODE_ORDER, errorMessage, timeAgo } from '../../../lib/format';
 import type { useSocket } from '../../../hooks/useSocket';
 import { workspaceModes } from '../native';
@@ -25,6 +26,23 @@ export function WorkspaceSection({ workspaces, request, pythonRuntime = false }:
   const [removedIds, setRemovedIds] = useState<Set<string>>(new Set());
 
   const visible = workspaces.filter((w) => !removedIds.has(w.id));
+  const desktop = getAxisDesktop();
+
+  const pickDirectory = async () => {
+    if (!desktop) return;
+    try {
+      const selected = await desktop.pickDirectory();
+      if (selected) {
+        setPath(selected);
+        if (!name.trim()) {
+          const leaf = selected.split(/[\\/]/).filter(Boolean).at(-1);
+          if (leaf) setName(leaf);
+        }
+      }
+    } catch {
+      // 用户取消或对话异常时静默忽略
+    }
+  };
 
   const authorize = async () => {
     if (!path.trim() || busy || (pythonRuntime && !shared)) return;
@@ -69,7 +87,14 @@ export function WorkspaceSection({ workspaces, request, pythonRuntime = false }:
         <h3 className="set-card-title">授权新工作区</h3>
         <div className="set-form-grid">
           <Field label="目录路径">
-            <TextInput value={path} onChange={(e) => setPath(e.target.value)} placeholder="例如 F:/projects/my-app" aria-label="目录路径" />
+            <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+              <TextInput value={path} onChange={(e) => setPath(e.target.value)} placeholder="例如 F:/projects/my-app" aria-label="目录路径" />
+              {desktop && (
+                <button type="button" className="button" style={{ flex: 'none' }} onClick={() => void pickDirectory()}>
+                  <FolderOpen size={14} aria-hidden /> 选择目录
+                </button>
+              )}
+            </div>
           </Field>
           <Field label="显示名称（可选）">
             <TextInput value={name} onChange={(e) => setName(e.target.value)} placeholder="默认使用目录名" aria-label="显示名称" />

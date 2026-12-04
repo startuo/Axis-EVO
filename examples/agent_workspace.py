@@ -45,7 +45,8 @@ def product_config(data_dir, network_config=None):
     if len(set(endpoints))!=len(endpoints):
         raise ValueError('Duplicate endpoint authority')
     return RuntimeConfig(root,(),credentials,endpoints,
-        parse_local_gateways(value.get('local_gateways',[])),parse_provider_routes(value.get('provider_routes',[]),endpoints))
+        parse_local_gateways(value.get('local_gateways',[])),parse_provider_routes(value.get('provider_routes',[]),endpoints),
+        flexible_providers=True)
 
 
 def serve(data_dir, network_config, port, web_root, *, open_browser=False, desktop=False, desktop_updater=None):
@@ -65,7 +66,7 @@ def serve(data_dir, network_config, port, web_root, *, open_browser=False, deskt
         require_existing_runtime(config,workbench)
         if desktop:
             print('AXIS_STAGE MEMORY', flush=True)
-        runtime=RuntimeService(config,workbench,ProviderStore(config,initialize=False))
+        runtime=RuntimeService(config,workbench,ProviderStore(config,initialize=False,credential_manager=credentials))
         server=RuntimeServer(('127.0.0.1',port),ReadFacade(workbench),runtime,
             web_root=web_root,bound_socket=bound,credential_manager=credentials,desktop_updater=desktop_updater)
         bound=None

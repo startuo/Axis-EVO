@@ -140,3 +140,12 @@ node_modules/
 /docs/WORKBENCH_UI_SPEC.md
 /docs/RECOVERY_OPERATION_CONTRACT.md
 /docs/RUNTIME_PROCESS_PROTOCOL.md
+
+# v0.2.0 Electron / Velopack desktop build outputs
+out/
+release/
+.vite/
+*.tsbuildinfo
+/apps/*/dist/
+/apps/*/release/
+/apps/*/stage/

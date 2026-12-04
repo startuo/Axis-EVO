@@ -1,0 +1,41 @@
+{
+  "appId": "dev.axisevo.desktop",
+  "productName": "Axis-Evo",
+  "directories": {
+    "output": "release"
+  },
+  "files": [
+    "dist/**/*",
+    "package.json"
+  ],
+  "asarUnpack": [
+    "dist/axis.ico",
+    "dist/axis-mark-light.png",
+    "dist/axis-mark-dark.png",
+    "dist/axis-wordmark.png"
+  ],
+  "extraResources": [
+    {
+      "from": "stage/runtime",
+      "to": "runtime"
+    },
+    {
+      "from": "stage/app-backend",
+      "to": "app-backend"
+    },
+    {
+      "from": "dist/axis.ico",
+      "to": "axis.ico"
+    }
+  ],
+  "win": {
+    "target": [
+      {
+        "target": "dir",
+        "arch": ["x64"]
+      }
+    ],
+    "icon": "dist/axis.ico",
+    "executableName": "Axis-Evo"
+  }
+}

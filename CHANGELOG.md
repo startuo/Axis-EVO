@@ -4,6 +4,21 @@
 
 ---
 
+## 0.2.0-preview.1
+
+### 新增
+
+- **Electron 45 无边框桌面壳（`apps/desktop/`）**：取代旧版 WinForms 外框，采用 `titleBarStyle: 'hidden'` + 随主题同步的透明 `titleBarOverlay`，与原版 `web/` 顶栏及侧栏无缝对齐（44px 一体化拖拽栏 + 居中 `搜索或命令 Ctrl K` 触发条），完整保留原版全部功能与三套视觉主题。
+- **独立品牌安装器与暗金启动窗**：以原生无边框自校验安装程序 `Axis-Evo-0.2.0-preview.1-Setup.exe` 取代旧版蓝底 NSIS 向导，支持安装目录选择、载荷 SHA-256 校验、Zip-Slip 防护与 360 KB 独立卸载器；全链路恢复官方 Axis 标徽与字标。
+- **DSH 风格自由模型接入**：桌面产品模式（`flexible_providers=True`）支持任意 HTTP/HTTPS Base URL 与自动路径补齐（OpenAI / Anthropic / DeepSeek / 通义千问 / OpenRouter / 硅基流动 / Gemini / 本地 Ollama）、页面内自由填写与覆盖更新 API Key（加密存入 Windows 凭据管理器 / DPAPI，不落盘明文到 SQLite）、自由切换系统代理 / 直连 / 自定义代理，以及保存前直接拉取 `/models` 目录。
+- **架构守护脚本**：吸收 `tools/check_architecture.py` 与 `docs/ARCHITECTURE.md`，持续校验冻结核心 `src/axis_evo` 零差异与前端零 Node/Electron 直连边界。
+
+### 验证边界
+
+- 通过 `tools/check_architecture.py`、前端 Vitest（22 文件 244 项）、Vite 8 生产构建与后端相关 pytest（59 项），并在脱离仓库目录与空 `PYTHONPATH` 条件下完成 `Setup.exe` 静默安装 → 独立启动 → 静默卸载闭环；完整 M12 全量后端回归与代码签名仍按发布审校流程单独核查。
+
+---
+
 ## 0.1.0 Preview (M12)
 
 ### 新增

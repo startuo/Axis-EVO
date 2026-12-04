@@ -6,7 +6,10 @@ import { EffortGauge } from '../../../components/ui/effort-gauge';
 import { ModelCombobox } from '../../../components/ui/model-combobox';
 import { useToast } from '../../../components/Toasts';
 import { EFFORT_LABEL, errorMessage } from '../../../lib/format';
-import { DEFAULT_ENDPOINT, PROVIDER_PRESETS, endpointDisplayName, groupProfilesByEndpoint, normalizeEndpoint, type ProfileGroup } from '../../../lib/providers';
+import {
+  DEFAULT_ENDPOINT, PROVIDER_PRESETS, endpointDisplayName, groupProfilesByEndpoint,
+  inferEndpointProtocol, isLoopbackEndpoint, normalizeEndpoint, type ProfileGroup,
+} from '../../../lib/providers';
 import type { useSocket } from '../../../hooks/useSocket';
 import { diagnosticFromError, diagnosticMessage, type ModelMetadata, type ProviderCatalog } from '../native';
 import { ConfirmButton, EmptyHint, Field, SectionHeader, Select, TextInput } from '../ui';
@@ -22,11 +25,15 @@ export interface ProfilesSectionProps {
   pythonRuntime?: boolean;
 }
 
+type ProxyMode = 'system' | 'direct' | 'custom';
+
 interface ProfileForm {
   id?: string;
   revision?: number;
   name: string;
   endpoint: string;
+  protocol: ProviderProtocol;
+  protocolTouched: boolean;
   modelId: string;
   /** Never prefilled from storage; sent only when the user types one. */
   apiKey: string;
@@ -38,6 +45,8 @@ interface ProfileForm {
   contextWindow: string;
   maxOutputTokens: string;
   proxy: string;
+  proxyMode: ProxyMode;
+  customProxy: string;
 }
 
 interface TestResult { ok: boolean; latencyMs?: number; reply?: string; error?: string; diagnosticCode?: string }
@@ -51,19 +60,48 @@ interface ModelList {
 interface BatchFailure { modelId: string; message: string }
 type FetchState = 'idle' | 'loading' | 'done' | 'error';
 
-const newForm = (native: boolean): ProfileForm => ({
-  name: '', endpoint: native ? '' : DEFAULT_ENDPOINT, modelId: '', apiKey: '', credentialEnv: '', credentialConfigured: false,
-  reasoningEffort: 'medium', timeoutSeconds: 120, contextWindow: '', maxOutputTokens: '', proxy: '',
+const PROTOCOL_OPTIONS: { value: ProviderProtocol; label: string }[] = [
+  { value: 'openai-compatible', label: 'OpenAI 兼容 (/chat/completions)' },
+  { value: 'anthropic-compatible', label: 'Anthropic 兼容 (/v1/messages)' },
+  { value: 'deepseek-compatible', label: 'DeepSeek 兼容' },
+  { value: 'local-gateway', label: '本地网关 (Ollama / LM Studio)' },
+];
+
+const newForm = (strictPython: boolean, flexibleDesktop: boolean): ProfileForm => ({
+  name: '',
+  endpoint: strictPython ? '' : flexibleDesktop ? '' : DEFAULT_ENDPOINT,
+  protocol: 'openai-compatible',
+  protocolTouched: false,
+  modelId: '',
+  apiKey: '',
+  credentialEnv: '',
+  credentialConfigured: false,
+  reasoningEffort: 'medium',
+  timeoutSeconds: 120,
+  contextWindow: '',
+  maxOutputTokens: '',
+  proxy: '',
+  proxyMode: 'system',
+  customProxy: '',
 });
 
 function endpointProtocol(endpoint: string, catalog?: ProviderCatalog): ProviderProtocol {
   const preset = catalog?.credentialEnrollment?.presets.find((item) => item.endpoint === endpoint);
   if (preset) return preset.protocol;
   if (catalog?.localGateways.some((gateway) => gateway.endpoint === endpoint)) return 'local-gateway';
-  const url = new URL(endpoint);
-  if (url.pathname.replace(/\/+$/, '').endsWith('/apps/anthropic/v1/messages')) return 'anthropic-compatible';
-  if (url.hostname === 'api.deepseek.com') return 'deepseek-compatible';
-  return 'openai-compatible';
+  return inferEndpointProtocol(endpoint);
+}
+
+function resolveFlexibleProxy(form: Pick<ProfileForm, 'proxyMode' | 'customProxy'>): string | null {
+  if (form.proxyMode === 'direct') return null;
+  if (form.proxyMode === 'system') return 'system';
+  return form.customProxy.trim() || null;
+}
+
+function splitProxy(proxy: string | null | undefined): { proxyMode: ProxyMode; customProxy: string } {
+  if (!proxy) return { proxyMode: 'direct', customProxy: '' };
+  if (proxy === 'system') return { proxyMode: 'system', customProxy: '' };
+  return { proxyMode: 'custom', customProxy: proxy };
 }
 
 function probeKey(profile: Profile): string {
@@ -74,13 +112,16 @@ function friendlyFetchError(e: unknown): string {
   const msg = errorMessage(e);
   if (msg.includes('401')) return '密钥被端点拒绝（HTTP 401）。请检查 API 密钥是否正确、是否过期。';
   if (msg.includes('403')) return '端点拒绝访问（HTTP 403）。请确认密钥权限或套餐是否支持该端点。';
-  if (msg.includes('required to list models')) return '请先填写 API 密钥（或编辑已配置凭据的连接），再获取模型列表。';
+  if (msg.includes('required to list models')) return '请先填写 API 密钥（或选择已配置凭据的连接），再获取模型列表。';
   return `获取模型列表失败：${msg}`;
 }
 
 export function ProfilesSection({ profiles, request, catalog, pythonRuntime = false }: ProfilesSectionProps) {
+  const flexibleDesktop = pythonRuntime && catalog?.flexibleProviders === true;
+  const strictPython = pythonRuntime && !flexibleDesktop;
+
   const toast = useToast();
-  const [form, setForm] = useState<ProfileForm>(() => newForm(pythonRuntime));
+  const [form, setForm] = useState<ProfileForm>(() => newForm(strictPython, flexibleDesktop));
   const [showKey, setShowKey] = useState(false);
   const [models, setModels] = useState<string[]>([]);
   const [metadata, setMetadata] = useState<ModelMetadata[]>([]);
@@ -105,17 +146,18 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
   const endpoints = [...new Set([...(catalog?.endpoints ?? []), ...(catalog?.localGateways ?? []).map((item) => item.endpoint)])];
   const routes = catalog?.providerRoutes.filter((route) => route.endpoint === form.endpoint && route.expiresAt > Date.now() / 1000) ?? [];
   const presets = catalog?.credentialEnrollment?.presets ?? [];
-  const refs = catalog?.credentialRefs.filter((ref) => {
+  const refs = (catalog?.credentialRefs ?? []).filter((ref) => {
+    if (flexibleDesktop) return ref.id !== 'local_no_auth' && ref.configured;
     const preset = presets.find((item) => item.credentialRef === ref.id);
     return !preset || preset.endpoint === form.endpoint;
-  }) ?? [];
-  const enrollment = catalog?.credentialEnrollment?.available
+  });
+  const enrollment = strictPython && catalog?.credentialEnrollment?.available
     ? presets.find((item) => item.endpoint === form.endpoint && item.credentialRef === form.credentialEnv)
     : undefined;
   const currentRef = refs.find((ref) => ref.id === form.credentialEnv);
   const configured = !!currentRef?.configured || enrolled.includes(form.credentialEnv) || form.credentialConfigured;
   const saved = visible.find((p) => p.id === form.id && p.revision === form.revision);
-  const canReuse = (p: Profile) => p.credentialConfigured && (!pythonRuntime || (p.revision !== undefined
+  const canReuse = (p: Profile) => p.credentialConfigured && (!strictPython || (p.revision !== undefined
     && endpoints.includes(p.endpoint)
     && catalog?.credentialRefs.some((ref) => ref.id === (p.credentialRef ?? p.credentialEnv))
     && (!p.proxy || catalog?.providerRoutes.some((route) => route.endpoint === p.endpoint
@@ -131,9 +173,13 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     ...(catalog?.localGateways.find((gateway) => gateway.endpoint === form.endpoint)?.modelIds ?? []),
     ...presets.filter((preset) => preset.endpoint === form.endpoint && preset.credentialRef === form.credentialEnv).flatMap((preset) => preset.models),
   ])];
-  const quickPresets = pythonRuntime ? endpoints.map((endpoint) => ({
-    endpoint, label: presets.find((preset) => preset.endpoint === endpoint)?.name ?? endpointDisplayName(endpoint),
-  })) : PROVIDER_PRESETS;
+  const quickPresets = strictPython
+    ? endpoints.map((endpoint) => ({
+        endpoint,
+        label: presets.find((preset) => preset.endpoint === endpoint)?.name ?? endpointDisplayName(endpoint),
+        protocol: undefined as ProviderProtocol | undefined,
+      }))
+    : PROVIDER_PRESETS;
 
   const resetFetch = () => {
     fetchEpoch.current++;
@@ -144,22 +190,38 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     setSelectedModels([]); setQuery(''); setManualInput(''); setFailures([]);
   };
 
-  const changeEndpoint = (endpoint: string, usePreset = false) => {
+  const changeEndpoint = (endpoint: string, usePreset = false, explicitProtocol?: ProviderProtocol) => {
     const preset = usePreset ? presets.find((item) => item.endpoint === endpoint) : undefined;
-    setForm((current) => ({ ...current, endpoint, proxy: '', credentialEnv: preset?.credentialRef ?? '',
-      credentialConfigured: false, ...(pythonRuntime ? { apiKey: '' } : {}) }));
+    const inferred = explicitProtocol ?? inferEndpointProtocol(endpoint);
+    const local = isLoopbackEndpoint(endpoint);
+    setForm((current) => ({
+      ...current,
+      endpoint,
+      protocol: explicitProtocol ?? (current.protocolTouched && !usePreset ? current.protocol : inferred),
+      protocolTouched: explicitProtocol ? true : usePreset ? false : current.protocolTouched,
+      proxy: '',
+      proxyMode: flexibleDesktop ? (local ? 'direct' : current.proxyMode === 'custom' ? 'custom' : 'system') : current.proxyMode,
+      credentialEnv: strictPython ? (preset?.credentialRef ?? '') : current.credentialEnv,
+      credentialConfigured: strictPython ? false : current.credentialConfigured,
+      ...(strictPython ? { apiKey: '' } : {}),
+    }));
     setShowKey(false);
     resetFetch();
     resetSelection();
   };
 
   const openEdit = (p: Profile) => {
+    const proxyParts = splitProxy(p.proxy);
     setForm({
-      id: p.id, revision: p.revision, name: p.name, endpoint: p.endpoint, modelId: p.modelId, apiKey: '',
+      id: p.id, revision: p.revision, name: p.name, endpoint: p.endpoint,
+      protocol: p.protocol ?? inferEndpointProtocol(p.endpoint), protocolTouched: true,
+      modelId: p.modelId, apiKey: '',
       credentialEnv: p.credentialRef ?? p.credentialEnv, credentialConfigured: p.credentialConfigured,
       reasoningEffort: p.reasoningEffort ?? 'medium', timeoutSeconds: p.timeoutSeconds,
       contextWindow: p.contextWindow?.toString() ?? '', maxOutputTokens: p.maxOutputTokens?.toString() ?? '',
       proxy: p.proxy ?? '',
+      proxyMode: proxyParts.proxyMode,
+      customProxy: proxyParts.customProxy,
     });
     setShowKey(false);
     resetFetch();
@@ -167,7 +229,7 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     formHeading.current?.focus();
   };
 
-  const resetForm = () => { setForm(newForm(pythonRuntime)); setShowKey(false); resetFetch(); resetSelection(); };
+  const resetForm = () => { setForm(newForm(strictPython, flexibleDesktop)); setShowKey(false); resetFetch(); resetSelection(); };
 
   const pickModel = (modelId: string) => {
     const model = metadata.find((item) => item.id === modelId);
@@ -180,17 +242,24 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
   const fetchModels = async (values: ProfileForm, source?: Profile) => {
     const endpoint = values.endpoint.trim();
     const key = values.apiKey.trim();
-    if (pythonRuntime && !source) return;
+    if (strictPython && !source) return;
     if (!endpoint) { setFetchState('error'); setFetchError('请先填写端点 URL。'); return; }
-    if (!pythonRuntime && !key && !values.credentialEnv) {
-      setFetchState('error'); setFetchError('请先填写 API 密钥，再获取模型列表。'); return;
+    const local = isLoopbackEndpoint(endpoint);
+    if (!strictPython && !local && !key && !values.credentialEnv) {
+      setFetchState('error'); setFetchError('请先填写 API 密钥（或选择已有凭据），再获取模型列表。'); return;
     }
     const epoch = ++fetchEpoch.current;
     setFetchState('loading');
     setFetchError('');
     try {
-      const res = await request<ModelList>('provider.listModels', source && pythonRuntime ? {
+      const res = await request<ModelList>('provider.listModels', source && strictPython ? {
         profileId: source.id, revision: source.revision,
+      } : flexibleDesktop ? {
+        endpoint,
+        protocol: values.protocol,
+        proxy: resolveFlexibleProxy(values),
+        ...(key ? { apiKey: key } : {}),
+        ...(!key && values.credentialEnv ? { credentialRef: values.credentialEnv } : {}),
       } : {
         endpoint,
         ...(key ? { apiKey: key } : {}),
@@ -212,10 +281,19 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
 
   const addMore = (group: ProfileGroup) => {
     const source = group.profiles.find(canReuse);
-    const next = { ...newForm(pythonRuntime), endpoint: source?.endpoint ?? group.endpoint,
+    const proxyParts = splitProxy(source?.proxy);
+    const next: ProfileForm = {
+      ...newForm(strictPython, flexibleDesktop),
+      endpoint: source?.endpoint ?? group.endpoint,
+      protocol: source?.protocol ?? inferEndpointProtocol(source?.endpoint ?? group.endpoint),
+      protocolTouched: Boolean(source?.protocol),
       credentialEnv: source?.credentialRef ?? source?.credentialEnv ?? '',
       credentialConfigured: source?.credentialConfigured ?? false,
-      proxy: source?.proxy ?? '', timeoutSeconds: source?.timeoutSeconds ?? 120 };
+      proxy: source?.proxy ?? '',
+      proxyMode: flexibleDesktop ? (source ? proxyParts.proxyMode : (isLoopbackEndpoint(group.endpoint) ? 'direct' : 'system')) : 'system',
+      customProxy: proxyParts.customProxy,
+      timeoutSeconds: source?.timeoutSeconds ?? 120,
+    };
     setForm(next);
     setShowKey(false);
     resetFetch();
@@ -240,9 +318,23 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
       return;
     }
     const key = form.apiKey.trim();
-    if (pythonRuntime && !form.credentialEnv) { toast.push('warn', '请选择已授权的凭据引用'); return; }
+    const local = isLoopbackEndpoint(endpoint);
+    if (strictPython && !form.credentialEnv) { toast.push('warn', '请选择已授权的凭据引用'); return; }
+    if (flexibleDesktop && !local && !key && !form.credentialEnv) {
+      toast.push('warn', '请填写 API 密钥或选择已有凭据（本地 Ollama 可留空）'); return;
+    }
     if (!pythonRuntime && !key && !form.credentialEnv) {
       toast.push('warn', '请填写 API 密钥（密钥仅存于本机，不上传）'); return;
+    }
+    if (flexibleDesktop && form.proxyMode === 'custom') {
+      const custom = form.customProxy.trim();
+      try {
+        const parsed = new URL(custom);
+        if (!['http:', 'https:'].includes(parsed.protocol) || !parsed.port) throw new TypeError();
+      } catch {
+        toast.push('warn', '自定义代理格式无效，需类似 http://127.0.0.1:7897');
+        return;
+      }
     }
     const minTimeout = pythonRuntime ? 1 : 5;
     const maxTimeout = pythonRuntime ? 300 : 600;
@@ -259,8 +351,14 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
       return;
     }
     const source = form.id ? saved : discovery;
-    const protocol = pythonRuntime && ((source?.endpoint === endpoint && source.protocol) || endpointProtocol(endpoint, catalog));
+    const protocol: ProviderProtocol = flexibleDesktop
+      ? form.protocol
+      : ((source?.endpoint === endpoint && source.protocol) || endpointProtocol(endpoint, catalog));
+    const proxyValue = flexibleDesktop ? resolveFlexibleProxy(form) : (form.proxy || null);
     const failed: BatchFailure[] = [];
+    let batchCredentialRef = form.credentialEnv;
+    let batchKeySent = false;
+
     setBusy(true);
     setFailures([]);
     if (!form.id) setProgress({ done: 0, total: modelIds.length });
@@ -274,19 +372,30 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
           if (modelContextWindow !== null && modelMaxOutputTokens !== null && modelMaxOutputTokens >= modelContextWindow) {
             throw new Error('最大输出须小于上下文窗口，请调整令牌限额');
           }
-          await request('profile.save', {
+          const result = await request<Profile>('profile.save', {
             ...(form.id ? { id: form.id, ...(pythonRuntime ? { revision: form.revision } : {}) } : {}),
             name: modelIds.length === 1 && name ? name : modelId.slice(0, 80), endpoint, modelId,
             reasoningEffort: form.reasoningEffort,
             timeoutSeconds: form.timeoutSeconds,
-            ...(pythonRuntime ? {
+            ...(strictPython ? {
               credentialRef: form.credentialEnv,
               protocol,
               contextWindow: modelContextWindow,
               maxOutputTokens: modelMaxOutputTokens,
-              proxy: form.proxy || null,
+              proxy: proxyValue,
+            } : flexibleDesktop ? {
+              protocol,
+              contextWindow: modelContextWindow,
+              maxOutputTokens: modelMaxOutputTokens,
+              proxy: proxyValue,
+              ...(key && !batchKeySent ? { apiKey: key } : {}),
+              ...(batchCredentialRef ? { credentialRef: batchCredentialRef } : {}),
             } : key ? { apiKey: key } : { credentialEnv: form.credentialEnv }),
           });
+          if (flexibleDesktop && key && !batchKeySent && result?.credentialRef) {
+            batchCredentialRef = result.credentialRef;
+            batchKeySent = true;
+          }
         } catch (error) {
           failed.push({ modelId, message: diagnosticFromError(error) ?? errorMessage(error) });
         }
@@ -356,15 +465,25 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     }
   };
 
-  const keyHint = form.credentialConfigured && !form.apiKey.trim()
-    ? '此连接已存有密钥，留空则继续使用已存密钥。'
-    : '密钥仅存于本机，不上传';
+  const keyHint = flexibleDesktop
+    ? (form.credentialConfigured && !form.apiKey.trim()
+      ? '此连接已加密存有密钥：留空沿用已存密钥，输入新值将直接覆盖更新。'
+      : '直接粘贴 API Key（保存时加密存入 Windows 凭据库，不落盘明文）；本地 Ollama 可留空。')
+    : (form.credentialConfigured && !form.apiKey.trim()
+      ? '此连接已存有密钥，留空则继续使用已存密钥。'
+      : '密钥仅存于本机，不上传');
 
   return (
     <section className="set-section" aria-label="模型连接">
-      <SectionHeader icon={Plug} title="API 接入" description={pythonRuntime
-        ? '选择已授权的端点和本机凭据，一次接入多个模型。'
-        : '接入 OpenAI 兼容端点，密钥仅存于本机，不上传。'} />
+      <SectionHeader
+        icon={Plug}
+        title="API 接入"
+        description={strictPython
+          ? '选择已授权的端点和本机凭据，一次接入多个模型。'
+          : flexibleDesktop
+            ? '自由接入任意模型端点（OpenAI / Anthropic / DeepSeek / 通义千问 / 中转站 / 本地 Ollama），密钥加密存于本机凭据库。'
+            : '接入 OpenAI 兼容端点，密钥仅存于本机，不上传。'}
+      />
 
       <div className="set-card" aria-label="API 接入表单">
         <div className="set-card-head">
@@ -374,18 +493,18 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
         <fieldset className="set-form-grid api-fields" disabled={busy || enrolling}>
           {!form.id && quickPresets.length > 0 && (
             <div className="api-span2 api-presets" role="group" aria-label="提供商快捷预设">
-              {quickPresets.map(({ label, endpoint }) => (
-                <button key={endpoint} type="button" className="button" title={endpoint}
+              {quickPresets.map(({ label, endpoint, protocol }) => (
+                <button key={`${label}-${endpoint}`} type="button" className="button" title={endpoint}
                   aria-pressed={normalizeEndpoint(form.endpoint) === normalizeEndpoint(endpoint)}
-                  onClick={() => { if (endpoint !== form.endpoint) changeEndpoint(endpoint, true); }}>
+                  onClick={() => { if (endpoint !== form.endpoint) changeEndpoint(endpoint, true, protocol); }}>
                   {label}
                 </button>
               ))}
             </div>
           )}
           <div className="api-span2">
-            <Field label="端点 URL">
-              {pythonRuntime ? (
+            <Field label="端点 URL" hint={flexibleDesktop ? '支持填写 Base URL（如 https://api.openai.com/v1 或 https://.../apps/anthropic）或完整端点地址，自动补齐路径。' : undefined}>
+              {strictPython ? (
                 <Select value={form.endpoint} aria-label="端点 URL" onChange={(e) => changeEndpoint(e.target.value)}>
                   <option value="">选择已授权的端点</option>
                   {form.endpoint && !endpoints.includes(form.endpoint) && <option value={form.endpoint}>{form.endpoint}（已撤销授权）</option>}
@@ -401,7 +520,21 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
               )}
             </Field>
           </div>
-          {pythonRuntime && (
+          {flexibleDesktop && (
+            <Field label="接口协议" hint="已按地址自动识别，可按需手动切换。">
+              <Select
+                aria-label="接口协议"
+                value={form.protocol}
+                onChange={(e) => {
+                  setForm((current) => ({ ...current, protocol: e.target.value as ProviderProtocol, protocolTouched: true }));
+                  resetFetch();
+                }}
+              >
+                {PROTOCOL_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+              </Select>
+            </Field>
+          )}
+          {strictPython && (
             <div className="api-span2">
               <Field label="凭据引用" hint="引用由本机启动配置提供。">
                 <Select aria-label="凭据引用" value={form.credentialEnv} onChange={(e) => {
@@ -418,39 +551,54 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
               </Field>
             </div>
           )}
-          {(!pythonRuntime || (enrollment && !configured)) && (
+          {(!strictPython || (enrollment && !configured)) && (
             <div className="api-span2">
-            <Field label="API 密钥" hint={pythonRuntime ? '可将这项凭据保存到 Windows 凭据管理器。' : keyHint}>
-              <span className="api-key-wrap">
-                <TextInput
-                  type={showKey ? 'text' : 'password'}
-                  value={form.apiKey}
-                  onChange={(e) => {
-                    setForm({ ...form, apiKey: e.target.value });
-                    if (!pythonRuntime) resetFetch();
-                  }}
-                  placeholder={form.credentialConfigured ? '留空则沿用已存密钥' : '输入 API 密钥'}
-                  aria-label="API 密钥"
-                  autoComplete="off"
-                />
-                <button
-                  type="button"
-                  className="icon-button api-key-toggle"
-                  aria-label={showKey ? '隐藏密钥' : '显示密钥'}
-                  onClick={() => setShowKey((v) => !v)}
-                >
-                  {showKey ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
+              <Field label="API 密钥" hint={strictPython ? '可将这项凭据保存到 Windows 凭据管理器。' : keyHint}>
+                <span className="api-key-wrap">
+                  <TextInput
+                    type={showKey ? 'text' : 'password'}
+                    value={form.apiKey}
+                    onChange={(e) => {
+                      setForm({ ...form, apiKey: e.target.value });
+                      if (!strictPython) resetFetch();
+                    }}
+                    placeholder={form.credentialConfigured ? '留空则沿用已存密钥，输入新值可覆盖更新' : '输入 API 密钥（如 sk-...）'}
+                    aria-label="API 密钥"
+                    autoComplete="off"
+                  />
+                  <button
+                    type="button"
+                    className="icon-button api-key-toggle"
+                    aria-label={showKey ? '隐藏密钥' : '显示密钥'}
+                    onClick={() => setShowKey((v) => !v)}
+                  >
+                    {showKey ? <EyeOff size={15} aria-hidden /> : <Eye size={15} aria-hidden />}
+                  </button>
+                </span>
+              </Field>
+              {strictPython && (
+                <button type="button" className="button api-enroll" onClick={() => void enroll()} disabled={enrolling || !form.apiKey.trim()}>
+                  {enrolling && <LoaderCircle className="spin" size={14} aria-hidden />} 登记本机密钥
                 </button>
-              </span>
-            </Field>
-            {pythonRuntime && (
-              <button type="button" className="button api-enroll" onClick={() => void enroll()} disabled={enrolling || !form.apiKey.trim()}>
-                {enrolling && <LoaderCircle className="spin" size={14} aria-hidden />} 登记本机密钥
-              </button>
-            )}
+              )}
             </div>
           )}
-          {pythonRuntime && (
+          {flexibleDesktop && refs.length > 0 && (
+            <Field label="复用已有凭据（可选）" hint="上方留空时，可直接复用已保存的本机凭据或环境变量。">
+              <Select
+                aria-label="复用已有凭据"
+                value={form.credentialEnv}
+                onChange={(e) => {
+                  setForm((current) => ({ ...current, credentialEnv: e.target.value, credentialConfigured: Boolean(e.target.value) }));
+                  resetFetch();
+                }}
+              >
+                <option value="">使用上方输入的新密钥</option>
+                {refs.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
+              </Select>
+            </Field>
+          )}
+          {strictPython && (
             <Field label="本机代理" hint={routes.length ? '选择为该端点授权的 HTTP CONNECT 代理。' : '当前端点没有已授权的本机代理。'}>
               <Select aria-label="本机代理" value={form.proxy} onChange={(e) => {
                 setForm({ ...form, proxy: e.target.value });
@@ -464,9 +612,38 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
               </Select>
             </Field>
           )}
+          {flexibleDesktop && (
+            <Field label="网络代理" hint="默认自动跟随 Windows 系统代理；本地回环地址自动直连。">
+              <Select
+                aria-label="网络代理"
+                value={form.proxyMode}
+                onChange={(e) => {
+                  setForm((current) => ({ ...current, proxyMode: e.target.value as ProxyMode }));
+                  resetFetch();
+                }}
+              >
+                <option value="system">跟随系统代理</option>
+                <option value="direct">直连（不使用代理）</option>
+                <option value="custom">自定义代理地址</option>
+              </Select>
+            </Field>
+          )}
+          {flexibleDesktop && form.proxyMode === 'custom' && (
+            <Field label="自定义代理 URL">
+              <TextInput
+                value={form.customProxy}
+                onChange={(e) => {
+                  setForm((current) => ({ ...current, customProxy: e.target.value }));
+                  resetFetch();
+                }}
+                placeholder="http://127.0.0.1:7897"
+                aria-label="自定义代理 URL"
+              />
+            </Field>
+          )}
           <div className="api-span2 api-fetch-row">
             <button type="button" className="button" onClick={() => void fetchModels(form, discovery)}
-              disabled={fetchState === 'loading' || (pythonRuntime && !discovery)}>
+              disabled={fetchState === 'loading' || (strictPython && !discovery)}>
               {fetchState === 'loading' ? <LoaderCircle size={14} className="spin" aria-hidden /> : <RefreshCw size={14} aria-hidden />}
               获取模型列表
             </button>
@@ -477,7 +654,7 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
                     : `已获取 ${models.length} 个模型`}
               </span>
             )}
-            {pythonRuntime && !discovery && (
+            {strictPython && !discovery && (
               <span className="api-models-hint">{suggestedModels.length > 0 && !form.id
                 ? '下方可选本机已登记的模型。保存连接后可查询端点目录。'
                 : '首次使用此连接时，先输入模型 ID 并保存，再获取端点目录。'}</span>
@@ -576,13 +753,14 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
                   <div className="set-row-meta">
                     <span className={`chip ${p.credentialConfigured ? 'success' : 'warn'}`} title={p.credentialEnv}>
                       {p.credentialConfigured ? <Check size={12} aria-hidden /> : <CircleAlert size={12} aria-hidden />}
-                      {p.credentialConfigured ? '已配置' : '未配置'}
+                      {p.credentialEnv === 'local_no_auth' ? '本机免密钥' : p.credentialConfigured ? '已配置' : '未配置'}
                     </span>
                     {p.reasoningEffort && <span className="chip muted">推理：{EFFORT_LABEL[p.reasoningEffort]}</span>}
                     <span className="chip muted">超时 {p.timeoutSeconds}s</span>
                     {p.contextWindow && <span className="chip muted">上下文 {p.contextWindow.toLocaleString()} Token</span>}
                     {p.maxOutputTokens && <span className="chip muted">最大输出 {p.maxOutputTokens.toLocaleString()} Token</span>}
-                    {p.proxy && <span className="chip muted">已启用代理</span>}
+                    {p.proxy === 'system' && <span className="chip muted">系统代理</span>}
+                    {p.proxy && p.proxy !== 'system' && <span className="chip muted">已启用代理</span>}
                   </div>
                   {t && t !== 'pending' && (
                     <div className={`set-test-result ${t.ok ? 'ok' : 'fail'}`} role="status">

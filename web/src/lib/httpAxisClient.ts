@@ -69,6 +69,7 @@ export class HttpAxisClient implements AxisClient {
   private retryDelay = RETRY_INITIAL;
   private probing = false;
   private connected = false;
+  private flexibleProviders = false;
   private localSettings = settings.parse({});
 
   constructor(private readonly fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init)) {}
@@ -118,6 +119,7 @@ export class HttpAxisClient implements AxisClient {
     ]);
     const workspaces = this.assignWorkspaces(state.workspaces);
     const profiles = this.assignProfiles(providers.profiles);
+    this.flexibleProviders = providers.flexibleProviders === true;
     this.localSettings = settings.parse({ theme: readTheme(),
       defaultMode: workspaces[0]?.mode ?? 'workspace-write',
       ...(providers.activeProfileId ? { defaultProfileId: providers.activeProfileId } : {}),
@@ -128,6 +130,7 @@ export class HttpAxisClient implements AxisClient {
       workspaces, profiles, sessions, platform: typeof navigator === 'undefined' ? '' : navigator.platform,
       dataDir: '', capabilities: { pythonRuntime: true },
       providerCatalog: {
+        flexibleProviders: this.flexibleProviders,
         endpoints: array(providers.endpoints), credentialRefs: array(providers.credentialRefs),
         localGateways: array(providers.localGateways), providerRoutes: array(providers.providerRoutes),
         credentialEnrollment: providers.credentialEnrollment,
@@ -198,8 +201,27 @@ export class HttpAxisClient implements AxisClient {
       }
       case 'provider.enroll':
         return this.post('/api/runtime/credentials/enroll', { presetId: params.presetId, apiKey: params.apiKey });
+      case 'provider.saveCredential':
+        return this.post('/api/runtime/credentials/save', {
+          apiKey: params.apiKey,
+          ...(params.credentialRef ? { credentialRef: params.credentialRef } : {}),
+          ...(params.label ? { label: params.label } : {}),
+          ...(params.host ? { host: params.host } : {}),
+        });
+      case 'provider.deleteCredential':
+        return this.post('/api/runtime/credentials/delete', { credentialRef: params.credentialRef });
       case 'profile.test':
       case 'provider.listModels': {
+        if (method === 'provider.listModels' && !text(params.profileId) && text(params.endpoint)) {
+          const result = await this.post(`${PROVIDERS}/discover`, {
+            endpoint: params.endpoint,
+            ...(params.protocol ? { protocol: params.protocol } : {}),
+            ...(params.apiKey ? { apiKey: params.apiKey } : {}),
+            ...(params.credentialRef || params.credentialEnv ? { credentialRef: params.credentialRef ?? params.credentialEnv } : {}),
+            ...(params.proxy !== undefined ? { proxy: params.proxy } : {}),
+          });
+          return { ...result, modelMetadata: array(result.models), models: array(result.modelIds) };
+        }
         const profileId = text(params.profileId);
         const profile = await this.preferredProfile(profileId);
         const revision = number(params.revision) ?? profile.revision;
@@ -386,16 +408,22 @@ export class HttpAxisClient implements AxisClient {
   }
 
   private async saveProfile(params: RecordValue): Promise<Profile> {
-    if (params.apiKey) fail('CREDENTIAL_POLICY', '请通过支持的系统凭据登记或选择已配好的凭据引用。');
+    if (params.apiKey && !this.flexibleProviders) {
+      fail('CREDENTIAL_POLICY', '请通过支持的系统凭据登记或选择已配好的凭据引用。');
+    }
     const id = text(params.id);
     const previous = id ? profileFrom(await this.get(`${PROVIDERS}/${enc(id)}`)) : undefined;
     if (previous && params.revision != null && params.revision !== previous.revision) {
       fail('PROVIDER_REVISION_CHANGED', '此模型配置已更新。请重新打开配置后再保存。');
     }
+    const credentialRef = params.credentialRef ?? params.credentialEnv ?? previous?.credentialRef;
     const body: RecordValue = {
       name: params.name ?? previous?.name, endpoint: params.endpoint ?? previous?.endpoint,
       modelId: params.modelId ?? previous?.modelId,
-      credentialRef: params.credentialRef ?? params.credentialEnv ?? previous?.credentialRef,
+      ...(credentialRef ? { credentialRef } : {}),
+      ...(this.flexibleProviders && typeof params.apiKey === 'string' && params.apiKey.trim()
+        ? { apiKey: params.apiKey.trim() }
+        : {}),
       protocol: params.protocol ?? previous?.protocol ?? 'openai-compatible',
       timeout: params.timeoutSeconds ?? params.timeout ?? previous?.timeoutSeconds ?? 120,
     };

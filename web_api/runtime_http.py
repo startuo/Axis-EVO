@@ -431,10 +431,18 @@ class RuntimeHandler(WorkbenchHandler):
             elif len(parts) == 7 and parts[:3] == ['api', 'runtime', 'projects'] and parts[4] == 'feedback-revisions' and parts[6] == 'authorize':
                 result = self.server.feedback.authorize_revision(parts[3], parts[5], body)
                 status = 201
-            elif parts == ['api','runtime','credentials','enroll']:
+            elif parts == ['api', 'runtime', 'credentials', 'enroll']:
                 if self.server.credential_manager is None:
-                    raise ApiError('CREDENTIAL_STORE_UNAVAILABLE','Secure credential enrollment is unavailable.',503)
-                result=self.server.credential_manager.enroll(body)
+                    raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Secure credential enrollment is unavailable.', 503)
+                result = self.server.credential_manager.enroll(body)
+            elif parts == ['api', 'runtime', 'credentials', 'save']:
+                if self.server.credential_manager is None:
+                    raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Secure credential storage is unavailable.', 503)
+                result = self.server.credential_manager.save_user_credential(body)
+            elif parts == ['api', 'runtime', 'credentials', 'delete']:
+                if self.server.credential_manager is None:
+                    raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Secure credential storage is unavailable.', 503)
+                result = self.server.credential_manager.delete_user_credential(body)
             elif len(parts) == 5 and parts[:3] == ['api','runtime','projects'] and parts[4] == 'replies':
                 result = self.server.replies.send(parts[3], body)
                 status = 202
@@ -444,6 +452,8 @@ class RuntimeHandler(WorkbenchHandler):
             elif parts == ["api", "runtime", "providers"]:
                 result = runtime.providers.create(body)
                 status = 201
+            elif parts == ["api", "runtime", "providers", "discover"]:
+                result = runtime.providers.discover_ad_hoc(body)
             elif (len(parts) == 7 and parts[:3] == ['api', 'runtime', 'providers']
                     and parts[4] == 'revisions' and parts[6] == 'models' and body == {}
                     and parts[5].isascii() and parts[5].isdecimal() and len(parts[5]) < 8):

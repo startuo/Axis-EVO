@@ -1,0 +1,21 @@
+{
+  "name": "@axis/desktop",
+  "version": "0.2.0-preview.1",
+  "private": true,
+  "type": "module",
+  "main": "dist/main.mjs",
+  "scripts": {
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "build": "node scripts/build-electron.mjs",
+    "dev": "node scripts/build-electron.mjs && electron .",
+    "pack:win": "node scripts/build-electron.mjs && node scripts/pack-win.mjs",
+    "pack:velopack": "node scripts/pack-velopack.mjs"
+  },
+  "devDependencies": {
+    "@types/node": "^24.10.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.25.5",
+    "typescript": "^5.9.3"
+  }
+}

@@ -1,18 +1,52 @@
 /**
  * 模型提供商预设、端点归类与模型分组辅助函数（供设置页多模型接入与输入舱模型选择器共用）。
  */
-import type { Profile, ReasoningEffort } from '@axis/protocol';
+import type { Profile, ProviderProtocol, ReasoningEffort } from '@axis/protocol';
 
 export const DEFAULT_ENDPOINT = 'https://token-plan.maas.qianwenaiapi.com/compatible-mode/v1';
 
-export const PROVIDER_PRESETS = [
-  { label: '千问 Token Plan', endpoint: DEFAULT_ENDPOINT },
-  { label: 'DeepSeek', endpoint: 'https://api.deepseek.com/v1' },
-  { label: 'OpenAI', endpoint: 'https://api.openai.com/v1' },
-  { label: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1' },
-  { label: '硅基流动', endpoint: 'https://api.siliconflow.cn/v1' },
-  { label: '本地 Ollama', endpoint: 'http://127.0.0.1:11434/v1' },
+export interface ProviderPreset {
+  label: string;
+  endpoint: string;
+  protocol?: ProviderProtocol;
+}
+
+export const PROVIDER_PRESETS: ProviderPreset[] = [
+  { label: '千问 Token Plan (Anthropic)', endpoint: 'https://token-plan.maas.qianwenaiapi.com/apps/anthropic', protocol: 'anthropic-compatible' },
+  { label: '千问兼容 (OpenAI)', endpoint: DEFAULT_ENDPOINT, protocol: 'openai-compatible' },
+  { label: 'DeepSeek', endpoint: 'https://api.deepseek.com/v1', protocol: 'deepseek-compatible' },
+  { label: 'OpenAI', endpoint: 'https://api.openai.com/v1', protocol: 'openai-compatible' },
+  { label: 'Anthropic', endpoint: 'https://api.anthropic.com', protocol: 'anthropic-compatible' },
+  { label: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1', protocol: 'openai-compatible' },
+  { label: '硅基流动', endpoint: 'https://api.siliconflow.cn/v1', protocol: 'openai-compatible' },
+  { label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai', protocol: 'openai-compatible' },
+  { label: '本地 Ollama', endpoint: 'http://127.0.0.1:11434/v1', protocol: 'local-gateway' },
 ];
+
+export function isLoopbackEndpoint(url: string): boolean {
+  try {
+    const host = new URL(url.trim()).hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
+export function inferEndpointProtocol(url: string): ProviderProtocol {
+  try {
+    const parsed = new URL(url.trim());
+    const path = parsed.pathname.replace(/\/+$/, '').toLowerCase();
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'api.anthropic.com' || path.includes('/anthropic') || path.endsWith('/messages')) {
+      return 'anthropic-compatible';
+    }
+    if (host === 'api.deepseek.com') return 'deepseek-compatible';
+    if (isLoopbackEndpoint(url)) return 'local-gateway';
+  } catch {
+    // 无法解析时回退 OpenAI 兼容协议
+  }
+  return 'openai-compatible';
+}
 
 const PROVIDER_HOSTS: Record<string, string> = {
   'token-plan.maas.qianwenaiapi.com': '千问 Token Plan',

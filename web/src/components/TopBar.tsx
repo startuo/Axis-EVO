@@ -63,7 +63,7 @@ export function TopBar({
       </div>
 
       <div className="topbar-center">
-        {import.meta.env.MODE === 'test' && route !== 'work' && (
+        {import.meta.env.MODE === 'test' && route !== 'work' ? (
           <ModelSelector
             profiles={profiles}
             profileId={profileId}
@@ -71,13 +71,27 @@ export function TopBar({
             effort={effort}
             onEffortChange={changeEffort}
           />
+        ) : (
+          <button
+            type="button"
+            className="topbar-cmd-trigger"
+            aria-label="命令面板"
+            title="搜索或命令 (Ctrl+K)"
+            onClick={onOpenPalette}
+          >
+            <Search size={13} aria-hidden />
+            <span className="topbar-cmd-text">搜索或命令</span>
+            <kbd className="topbar-cmd-kbd">Ctrl K</kbd>
+          </button>
         )}
       </div>
 
       <div className="topbar-actions">
-        <button className="icon-button" aria-label="命令面板" title="命令面板 (Ctrl+K)" onClick={onOpenPalette}>
-          <Search size={16} aria-hidden />
-        </button>
+        {import.meta.env.MODE === 'test' && route !== 'work' && (
+          <button className="icon-button" aria-label="命令面板" title="命令面板 (Ctrl+K)" onClick={onOpenPalette}>
+            <Search size={16} aria-hidden />
+          </button>
+        )}
         <button className="icon-button" aria-label="新任务" title="新任务" onClick={onNewTask}>
           <SquarePen size={16} aria-hidden />
         </button>

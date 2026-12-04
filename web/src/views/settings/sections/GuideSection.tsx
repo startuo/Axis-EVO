@@ -28,7 +28,7 @@ export function GuideSection({ workspaces, profiles, onNavigate, onStart, python
       key: 'profiles', icon: Plug, title: '连接模型', done: modelDone,
       desc: modelDone
         ? pythonRuntime ? tested ? '已有模型通过连接测试。' : '已配置模型凭据。可以在模型连接中测试端点。' : '已配置可用的模型连接。'
-        : '添加模型端点，并在环境变量中设置凭据密钥。',
+        : '填入模型端点 URL 与 API 密钥，保存后即可开始对话。',
       action: modelDone ? '管理连接' : '去连接', target: 'profiles',
     },
     {

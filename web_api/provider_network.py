@@ -7,15 +7,17 @@ are used for CONNECT. Direct legacy profiles remain a separate transport.
 """
 from dataclasses import dataclass, field
 import http.client
+import os
 import socket
 import ssl
 import time
 from urllib.parse import urlsplit
+from urllib.request import getproxies
 
 from axis_evo.hashing import canonical_json_bytes
 from axis_evo.planning_adapter import (MAX_RESPONSE_BYTES, OpenAICompatiblePlanningAdapter,
                                        PlanningTransportError, _response_bytes, _strict_json)
-from .runtime_config import OfficialHostRoute, provider_route_from_dict
+from .runtime_config import OfficialHostRoute, is_loopback_host, provider_route_from_dict
 
 
 def connection_diagnostic(error):
@@ -119,3 +121,108 @@ class RoutedPlanningAdapter(OpenAICompatiblePlanningAdapter):
         if time.time() >= route.expires_at:
             raise PlanningTransportError('endpoint_policy')
         return _ProxyTLSConnection(route, self.timeout_seconds)
+
+
+def _resolve_proxy_url(proxy_spec, target_parsed):
+    """Resolve explicit proxy or Windows/OS system proxy (skipping loopback targets)."""
+    if not proxy_spec:
+        return None
+    if is_loopback_host(target_parsed.hostname):
+        return None
+    if proxy_spec != 'system':
+        return proxy_spec
+    proxies = getproxies()
+    candidate = proxies.get(target_parsed.scheme) or proxies.get('https') or proxies.get('http') or proxies.get('all')
+    if not candidate:
+        return None
+    if '://' not in candidate:
+        candidate = 'http://' + candidate
+    parsed = urlsplit(candidate)
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname or not parsed.port:
+        return None
+    return f'{parsed.scheme}://{parsed.hostname}:{parsed.port}'
+
+
+class _FlexibleProxyHTTPSConnection(http.client.HTTPSConnection):
+    """HTTPS over an HTTP CONNECT proxy supporting arbitrary hosts and ports."""
+
+    def __init__(self, proxy_url, target_host, target_port, timeout):
+        super().__init__(target_host, target_port, timeout=timeout, context=ssl.create_default_context())
+        self._proxy_parsed = urlsplit(proxy_url)
+        self.set_tunnel(target_host, target_port)
+
+    def connect(self):
+        try:
+            self.sock = socket.create_connection(
+                (self._proxy_parsed.hostname, self._proxy_parsed.port),
+                timeout=self.timeout,
+            )
+            self._tunnel()
+            self.sock = self._context.wrap_socket(self.sock, server_hostname=self.host)
+        except BaseException:
+            self.close()
+            raise
+
+
+class _FlexibleProxyHTTPConnection(http.client.HTTPConnection):
+    """Plain HTTP request forwarded through an HTTP proxy."""
+
+    def __init__(self, proxy_url, target_origin, timeout):
+        proxy = urlsplit(proxy_url)
+        super().__init__(proxy.hostname, proxy.port, timeout=timeout)
+        self._target_origin = target_origin
+
+    def putrequest(self, method, url, skip_host=False, skip_accept_encoding=False):
+        full_url = url if url.startswith(('http://', 'https://')) else self._target_origin + url
+        super().putrequest(method, full_url, skip_host=skip_host, skip_accept_encoding=skip_accept_encoding)
+
+
+@dataclass(frozen=True)
+class FlexibleHTTPPlanningAdapter:
+    """Flexible desktop HTTP/HTTPS transport supporting custom Base URLs and proxies."""
+
+    endpoint: str
+    model_id: str
+    api_key_env: str
+    adapter_name: str
+    timeout_seconds: int = 120
+    proxy_spec: str | None = None
+
+    def _connection(self, parsed):
+        host = parsed.hostname
+        default_port = 443 if parsed.scheme == 'https' else 80
+        port = parsed.port or default_port
+        proxy_url = _resolve_proxy_url(self.proxy_spec, parsed)
+        if parsed.scheme == 'https':
+            if proxy_url:
+                return _FlexibleProxyHTTPSConnection(proxy_url, host, port, self.timeout_seconds)
+            return http.client.HTTPSConnection(
+                host, port, timeout=self.timeout_seconds, context=ssl.create_default_context(),
+            )
+        if proxy_url:
+            origin = f'{parsed.scheme}://{parsed.netloc}'
+            return _FlexibleProxyHTTPConnection(proxy_url, origin, self.timeout_seconds)
+        return http.client.HTTPConnection(host, port, timeout=self.timeout_seconds)
+
+    def plan(self, request_json):
+        from axis_evo.planning_adapter import PlanningResponse
+        headers = {'Content-Type': 'application/json'}
+        if self.api_key_env:
+            key = os.environ.get(self.api_key_env)
+            if not key or not key.strip() or any(not 33 <= ord(c) <= 126 for c in key):
+                raise PlanningTransportError('credentials')
+            headers['Authorization'] = 'Bearer ' + key
+        parsed = urlsplit(self.endpoint)
+        body = canonical_json_bytes({
+            'model': self.model_id,
+            'stream': False,
+            'messages': [{'role': 'user', 'content': request_json}],
+        })
+        result = request_provider_json(self, 'POST', parsed.path or '/', headers, body)
+        try:
+            text = result['choices'][0]['message']['content']
+            if type(text) is not str or not text.strip():
+                raise ValueError
+        except (KeyError, IndexError, TypeError, ValueError):
+            raise PlanningTransportError('assistant_content') from None
+        return PlanningResponse(response_text=text, adapter_name=self.adapter_name, model_id=self.model_id)

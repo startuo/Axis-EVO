@@ -525,12 +525,14 @@ export const bootstrapState = z.object({
   dataDir: z.string(),
   capabilities: z.object({ pythonRuntime: z.boolean() }).optional(),
   providerCatalog: z.object({
+    flexibleProviders: z.boolean().optional(),
     endpoints: z.array(z.string()),
     credentialRefs: z.array(z.object({ id, configured: z.boolean() })),
     providerRoutes: z.array(z.object({ endpoint: z.string(), proxy: z.string(), expiresAt: z.number() })),
     localGateways: z.array(z.object({ endpoint: z.string(), modelIds: z.array(z.string()) })),
     credentialEnrollment: z.object({
       available: z.boolean(),
+      flexible: z.boolean().optional(),
       presets: z.array(z.object({ id, name: z.string(), endpoint: z.string(),
         protocol: providerProtocol, credentialRef: id, models: z.array(z.string()) })),
     }).optional(),

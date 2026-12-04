@@ -1,0 +1,22 @@
+{
+  "name": "axis-evo-desktop-workspace",
+  "version": "0.2.0-preview.1",
+  "private": true,
+  "packageManager": "pnpm@10.32.1",
+  "engines": {
+    "node": ">=22.14.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "build:web": "npm --prefix web run build",
+    "test:web": "npm --prefix web run test",
+    "typecheck:web": "npm --prefix web run typecheck",
+    "build:desktop": "pnpm --filter @axis/desktop build",
+    "dev:desktop": "pnpm --filter @axis/desktop dev",
+    "typecheck:desktop": "pnpm --filter @axis/desktop typecheck",
+    "build": "pnpm build:web && pnpm build:desktop",
+    "pack:win": "pnpm build && pnpm --filter @axis/desktop pack:win",
+    "pack:installer": "pnpm pack:win && python apps/desktop/scripts/pack-installer.py",
+    "pack:velopack": "pnpm pack:win && pnpm --filter @axis/desktop pack:velopack"
+  }
+}

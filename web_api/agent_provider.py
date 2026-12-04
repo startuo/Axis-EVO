@@ -19,7 +19,7 @@ from axis_evo.planning_adapter import (
     PlanningTransportError, _strict_json, _text,
 )
 from .local_gateway import LocalGatewayPlanningAdapter
-from .provider_network import RoutedPlanningAdapter, request_provider_json
+from .provider_network import FlexibleHTTPPlanningAdapter, RoutedPlanningAdapter, request_provider_json
 from .provider_store import _RestrictedAdapter, _configured, _public_addresses
 from .agent_context import HOST_POLICY_PREFIX
 from .agent_images import MAX_IMAGES, MAX_IMAGE_BASE64, image_capable, load_image
@@ -394,9 +394,10 @@ class AgentProvider:
         if type(adapter) is not _RestrictedAdapter:
             raise PlanningTransportError('endpoint_policy')
         delegate = adapter.delegate
+        is_flexible = type(delegate) is FlexibleHTTPPlanningAdapter
         local_gateway = type(delegate) is LocalGatewayPlanningAdapter
         anthropic = self.profile.get('protocol') == 'anthropic-compatible'
-        history = _messages(messages, local_gateway=local_gateway, anthropic=anthropic)
+        history = _messages(messages, local_gateway=(local_gateway or is_flexible), anthropic=anthropic)
         max_tokens = output_token_limit(self.profile)
         hostname = urlsplit(delegate.endpoint).hostname
         effort = self.profile.get('reasoningEffort')
@@ -430,14 +431,14 @@ class AgentProvider:
             raw = canonical_json_bytes(build_wire(sources))
             if len(raw) > MAX_REQUEST_BYTES + MAX_IMAGES * (MAX_IMAGE_BASE64 + 256):
                 raise PlanningTransportError('oversized_request')
-        if not _configured(adapter.credential_env):
+        if adapter.credential_env and not _configured(adapter.credential_env):
             raise PlanningTransportError('credentials')
         if local_gateway:
             envelope = delegate._request('POST', '/v1/chat/completions', raw)
             if envelope.get('model') != self.model_id:
                 raise PlanningTransportError('assistant_content')
         else:
-            if type(delegate) is not RoutedPlanningAdapter:
+            if type(delegate) not in (RoutedPlanningAdapter, FlexibleHTTPPlanningAdapter):
                 _public_addresses(delegate.endpoint)
             envelope = self._https(delegate, raw, anthropic=True) if anthropic else self._https(delegate, raw)
         # Check the entire envelope, including reasoning and provider metadata,
@@ -449,7 +450,7 @@ class AgentProvider:
                 historical_ids = {call['id'] for item in history for call in item.get('tool_calls', [])}
                 message = _anthropic_assistant(envelope, names, historical_ids)
             else:
-                message = _assistant(envelope, names, local_gateway=local_gateway)
+                message = _assistant(envelope, names, local_gateway=(local_gateway or is_flexible))
         except PlanningTransportError as error:
             error.reported_usage = observed
             if anthropic:
@@ -465,10 +466,14 @@ class AgentProvider:
 
     @staticmethod
     def _https(delegate, wire, *, anthropic=False):
-        key = os.environ.get(delegate.api_key_env)
-        if not key or not key.strip() or any(not 33 <= ord(char) <= 126 for char in key):
-            raise PlanningTransportError('credentials')
-        headers = {'x-api-key':key, 'anthropic-version':'2023-06-01'} if anthropic else {
-            'Authorization':'Bearer ' + key}
+        headers = {}
+        if delegate.api_key_env:
+            key = os.environ.get(delegate.api_key_env)
+            if not key or not key.strip() or any(not 33 <= ord(char) <= 126 for char in key):
+                raise PlanningTransportError('credentials')
+            headers = {'x-api-key': key, 'anthropic-version': '2023-06-01'} if anthropic else {
+                'Authorization': 'Bearer ' + key}
+        elif anthropic:
+            headers = {'anthropic-version': '2023-06-01'}
         return request_provider_json(delegate, 'POST', urlsplit(delegate.endpoint).path or '/',
-            {**headers, 'Content-Type':'application/json'}, wire)
+            {**headers, 'Content-Type': 'application/json'}, wire)

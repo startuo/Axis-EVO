@@ -24,6 +24,7 @@ import { useSocketEvent, useSocketStatus } from './hooks/useSocket';
 import { useAppearance } from './hooks/useTheme';
 import { useWorkspaces } from './hooks/useWorkspaces';
 import { fadeIn, motionProps, transitionFast } from './lib/motion';
+import { getAxisDesktop } from './lib/desktopBridge';
 import { socket } from './lib/socket';
 import { THESIS_LOCK_EVENT, THESIS_SESSION_KEY } from './lib/thesisSession';
 import type { WorkSelection } from './views/work/useWorkData';
@@ -72,7 +73,7 @@ function Shell() {
   const sessions = useSessions(state);
   const workspaces = useWorkspaces(state);
   const profiles = useProfiles(state);
-  const { theme, themeMode, toggle, uiStyle, motionTier } = useAppearance(state?.settings ?? null);
+  const { theme, themeMode, toggle, uiStyle, activePrismPalette, motionTier } = useAppearance(state?.settings ?? null);
   const showClouds = uiStyle === 'default' && motionTier === 'standard';
   const toast = useToast();
   const reduce = useReducedMotion();
@@ -150,28 +151,48 @@ function Shell() {
   }, [uiStyle]);
 
   useEffect(() => {
-    const bridge = (window as Window & { chrome?: { webview?: DesktopBridge } })
+    const webview = (window as Window & { chrome?: { webview?: DesktopBridge } })
       .chrome?.webview;
-    if (!bridge || loading) return;
-    const handleHost = (event: MessageEvent) => {
-      if (event.data !== THESIS_LOCK_EVENT) return;
+    const electron = getAxisDesktop();
+    if ((!webview && !electron) || loading) return;
+    const lockThesis = () => {
       try { sessionStorage.removeItem(THESIS_SESSION_KEY); } catch { /* Storage unavailable. */ }
       window.dispatchEvent(new Event(THESIS_LOCK_EVENT));
     };
-    bridge.addEventListener('message', handleHost);
-    bridge.postMessage(`axis-theme:${theme}:${themeMode}:${uiStyle}`);
+    const handleHost = (event: MessageEvent) => {
+      if (event.data !== THESIS_LOCK_EVENT) return;
+      lockThesis();
+    };
+    webview?.addEventListener('message', handleHost);
+    const unlistenElectron = electron?.onLockThesis(lockThesis);
+    webview?.postMessage(`axis-theme:${theme}:${themeMode}:${uiStyle}`);
+    if (electron) {
+      const style = getComputedStyle(document.documentElement);
+      electron.notifyTheme({
+        theme,
+        themeMode,
+        uiStyle,
+        prismPalette: activePrismPalette,
+        bg: style.getPropertyValue('--bg-base').trim() || undefined,
+        fg: style.getPropertyValue('--text-primary').trim() || undefined,
+      });
+    }
     let frame = requestAnimationFrame(function waitForPaint() {
       if (document.documentElement.dataset.prismPending !== undefined) {
         frame = requestAnimationFrame(waitForPaint);
       } else {
-        frame = requestAnimationFrame(() => bridge.postMessage('axis-frame-ready'));
+        frame = requestAnimationFrame(() => {
+          webview?.postMessage('axis-frame-ready');
+          electron?.notifyFrameReady();
+        });
       }
     });
     return () => {
       cancelAnimationFrame(frame);
-      bridge.removeEventListener('message', handleHost);
+      webview?.removeEventListener('message', handleHost);
+      unlistenElectron?.();
     };
-  }, [loading, theme, themeMode, uiStyle]);
+  }, [loading, theme, themeMode, uiStyle, activePrismPalette]);
 
   useEffect(() => {
     try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0'); } catch { /* storage unavailable */ }

@@ -89,6 +89,99 @@ def validate_endpoint(value):
     return value
 
 
+def is_loopback_host(host):
+    if not host:
+        return False
+    lowered = host.lower()
+    if lowered in ('localhost', '127.0.0.1', '::1'):
+        return True
+    try:
+        return ipaddress.ip_address(lowered).is_loopback
+    except ValueError:
+        return False
+
+
+def normalize_flexible_endpoint(value, protocol='openai-compatible'):
+    """DSH-style flexible endpoint normalization for desktop product mode.
+
+    Accepts either a Base URL (e.g. https://api.openai.com/v1 or
+    https://token-plan.maas.qianwenaiapi.com/apps/anthropic) or a complete
+    endpoint URL, over http:// or https://, with custom ports and paths.
+    """
+    if type(value) is not str:
+        raise ValueError("Invalid endpoint")
+    raw = value.strip()
+    if not 1 <= len(raw) <= 512 or any(c.isspace() or ord(c) < 32 for c in raw) or "\\" in raw:
+        raise ValueError("Invalid endpoint")
+    parsed = urlsplit(raw)
+    host = parsed.hostname
+    if (parsed.scheme not in ("http", "https") or not host
+            or parsed.username or parsed.password
+            or parsed.query or parsed.fragment):
+        raise ValueError("Invalid endpoint")
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Invalid endpoint port") from None
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("Invalid endpoint port")
+    host_lower = host.lower()
+    if ":" in host_lower and not host_lower.startswith("["):
+        netloc = f"[{host_lower}]"
+    else:
+        netloc = host_lower
+    default_port = 443 if parsed.scheme == "https" else 80
+    if port is not None and port != default_port:
+        netloc = f"{netloc}:{port}"
+    path = parsed.path.rstrip("/")
+    if protocol == "anthropic-compatible":
+        if not path.endswith("/messages"):
+            if path.endswith("/v1") or path.endswith("/v1beta"):
+                path = f"{path}/messages"
+            else:
+                path = f"{path}/v1/messages"
+    else:
+        if not path.endswith("/chat/completions"):
+            if not path:
+                path = "/chat/completions" if host_lower == "api.deepseek.com" else "/v1/chat/completions"
+            elif path.endswith(("/v1", "/v1beta", "/openai", "/compatible-mode/v1", "/api/v1")):
+                path = f"{path}/chat/completions"
+            else:
+                path = f"{path}/chat/completions"
+    normalized = f"{parsed.scheme}://{netloc}{path}"
+    if len(normalized) > 512 or public_text(normalized, 512) != normalized:
+        raise ValueError("Invalid endpoint")
+    return normalized
+
+
+def validate_flexible_proxy(value):
+    """Allow direct (None), system proxy ('system'), or explicit http(s)://host:port."""
+    if value is None or value == "":
+        return None
+    if type(value) is not str:
+        raise ValueError("Invalid proxy")
+    raw = value.strip()
+    if not raw:
+        return None
+    if raw == "system":
+        return "system"
+    if len(raw) > 256 or any(c.isspace() or ord(c) < 32 for c in raw):
+        raise ValueError("Invalid proxy")
+    parsed = urlsplit(raw)
+    try:
+        port = parsed.port
+    except ValueError:
+        raise ValueError("Invalid proxy port") from None
+    if (parsed.scheme not in ("http", "https") or not parsed.hostname or port is None
+            or not 1 <= port <= 65535 or parsed.username or parsed.password
+            or parsed.path not in ("", "/") or parsed.query or parsed.fragment):
+        raise ValueError("Invalid proxy")
+    host = parsed.hostname.lower()
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    return f"{parsed.scheme}://{host}:{port}"
+
+
 def _path(value, *, existing=False, directory=False):
     if type(value) is not str or not value or not Path(value).is_absolute():
         raise ValueError("An explicit absolute local path is required")
@@ -251,9 +344,12 @@ class RuntimeConfig:
     endpoints: tuple[str, ...] = DEFAULT_ENDPOINTS
     local_gateways: tuple[LocalGateway, ...] = ()
     provider_routes: tuple[ProviderRoute | OfficialHostRoute, ...] = ()
+    flexible_providers: bool = False
 
     def __post_init__(self):
         # A frozen dataclass alone does not freeze nested configuration objects.
+        if type(self.flexible_providers) is not bool:
+            raise ValueError('flexible_providers must be a boolean')
         object.__setattr__(self, "credentials", MappingProxyType(dict(self.credentials)))
         object.__setattr__(self, "projects", tuple(self.projects))
         object.__setattr__(self, "endpoints", tuple(self.endpoints))
