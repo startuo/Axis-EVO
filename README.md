@@ -36,12 +36,6 @@
       <img src="docs/assets/axis-evo-workbench.png" alt="Axis-Evo 三栏任务交付与右侧办公文档预览" width="100%">
       <br><sub><b>三栏任务交付与审查</b>：SHA-256 产物卡片、右侧 Excel / Word / PDF / 代码实时预览、推理强度与缓存状态</sub>
     </td>
-  </tr>
-  <tr>
-    <td width="58%" align="center">
-      <img src="docs/assets/preview-model-connect.png" alt="DSH 风格自由模型接入" width="100%">
-      <br><sub><b>自由模型接入</b>：任意 Base URL、四协议切换、本机加密凭据库与系统/自定义代理</sub>
-    </td>
     <td width="42%" align="center">
       <img src="docs/assets/preview-installer.png" alt="Axis-Evo 0.2.0 独立安装程序" width="100%">
       <br><sub><b>独立安装程序</b>：无边框暗金向导、SHA-256 载荷自校验与目录选择</sub>
@@ -136,17 +130,6 @@ Axis-EVO/
 | [模型连接说明](docs/AGENT_PROVIDER.md) | Provider 协议、代理策略与本地网关说明 |
 | [Skill 演化说明](docs/SKILL_EVOLUTION.md) | 不可变版本链、反馈归因与对照评估流程 |
 | [更新日志](CHANGELOG.md) | 各里程碑与预览版本的详细变更与验证边界 |
-
----
-
-## 验证状态与已知边界
-
-| 阶段 / 维度 | 当前状态 | 边界说明 |
-| --- | --- | --- |
-| `0.2.0-preview.1` 桌面框与自由模型 | `tools/check_architecture.py` 通过（`src/axis_evo` 0 差异）；前端 Vitest 22 文件 244/244 通过、Vite 8 构建通过；后端新增 `test_flexible_providers.py` 与 M7 组 59/59 通过；`Setup.exe` 通过隔离静默安装 → 独立启动 → 卸载闭环 | 本轮未运行全量 3,490+ 后端回归与商用代码签名；线上自动更新 Feed 仍待独立验证 |
-| `M12` 全量基线 | 后端 3,490 通过 / 15 跳过，前端 21 文件 243 通过；双层冻结 AGENTS.md、只读办公/归档/EPUB/SQLite 预览与 Skill 批量体检 | 体检使用本地确定性评分；离线缓存匹配使用 PrefixProbe，真实计费折扣待实测 |
-| `M10` 独立记忆 CLI / MCP | `memory.sqlite3` v1→v2 热备迁移、Obsidian 托管导出与只读规则卡通过本地回归 | 消融实验在离线夹具上运行（外部请求为 0） |
-| 真实模型任务（M7） | `qwen4-max` 在 `python-slugify` 分三段续跑通过 Docker 回归与 8/8 项验收 | 尚未证明跨项目的稳定自主完成率 |
 
 ---
 
