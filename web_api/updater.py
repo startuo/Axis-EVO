@@ -103,17 +103,26 @@ class _Redirect(HTTPRedirectHandler):
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
 
+def _channel_allowed(channel, version_tuple):
+    if type(channel) is not str or version_tuple is None:
+        return False
+    if channel == 'stable':
+        return RELEASE['channel'] in ('preview', 'stable') and version_tuple[3] == _FINAL
+    return channel == RELEASE['channel']
+
+
 def _manifest(raw):
     try:
         value = strict_json(raw, _MAX_FEED_BYTES)
+        parsed = _version_tuple(value.get('version')) if type(value) is dict else None
         valid = (type(value) is dict and value.keys() == _FIELDS and
-                 all(type(value[key]) is str for key in ('version','installerName','installerUrl','sha256','releaseNotes','publishedAt')) and
+                 all(type(value[key]) is str for key in ('version','channel','installerName','installerUrl','sha256','releaseNotes','publishedAt')) and
                  _VERSION.fullmatch(value['version']) and _INSTALLER.fullmatch(value['installerName']) and
                  value['installerName'] == 'Axis-Evo-' + value['version'].replace(' ','-') + '-Setup.exe' and
-                 value['channel'] == RELEASE['channel'] and _HASH.fullmatch(value['sha256']) and
+                 _channel_allowed(value['channel'], parsed) and _HASH.fullmatch(value['sha256']) and
                  type(value['versionTuple']) is list and len(value['versionTuple']) == 4 and
                  all(type(part) is int and 0 <= part <= 65535 for part in value['versionTuple']) and
-                 tuple(value['versionTuple']) == _version_tuple(value['version']) and
+                 tuple(value['versionTuple']) == parsed and
                  type(value['sizeBytes']) is int and 0 < value['sizeBytes'] <= MAX_INSTALLER_BYTES and
                  type(value['minMemorySchemaVersion']) is int and 1 <= value['minMemorySchemaVersion'] <= 65535 and
                  len(value['releaseNotes']) <= 8192 and len(value['publishedAt']) <= 40)

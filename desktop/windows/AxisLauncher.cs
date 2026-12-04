@@ -18,7 +18,7 @@ namespace AxisEvo.Desktop
         private static readonly Regex ReadyLine = new Regex(
             @"\AAXIS_READY (http://127\.0\.0\.1:([0-9]{1,5})/#/agent)\z");
         private static readonly Regex UpdateLine = new Regex(
-            @"\AAXIS_APPLY_UPDATE ([a-f0-9]{64}) (Axis-Evo-[0-9]+\.[0-9]+\.[0-9]+-Preview-M[0-9]+(?:\.[0-9]+)?-Setup\.exe)\z");
+            @"\AAXIS_APPLY_UPDATE ([a-f0-9]{64}) (Axis-Evo-(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})\.(?:0|[1-9][0-9]{0,4})(?:-Preview-M[0-9]+(?:\.[0-9]+)?|-Preview-(?:0|[1-9][0-9]{0,4})|-preview\.(?:0|[1-9][0-9]{0,4}))?-Setup\.exe)\z");
         private static readonly Regex HandoffName = new Regex(@"\Ahandoff-[0-9a-fA-F]{32}\.exe\z");
         private const string UninstallKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AxisEvoPreview";
         private readonly string statePath;
