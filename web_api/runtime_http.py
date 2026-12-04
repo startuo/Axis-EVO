@@ -318,7 +318,13 @@ class RuntimeHandler(WorkbenchHandler):
         except Exception:
             self._json(500, {"error": {"code": "RUNTIME_UNAVAILABLE", "message": "Runtime facts are unavailable."}})
 
+    def do_PUT(self):
+        self._write_request(put=True)
+
     def do_POST(self):
+        self._write_request()
+
+    def _write_request(self, *, put=False):
         self._body_consumed = False
         self.close_connection = True
         write_slot = False
@@ -327,6 +333,11 @@ class RuntimeHandler(WorkbenchHandler):
             self._query(query, set())
             agent = self._agent_tail(path)
             if not path.startswith("/api/runtime/") and agent is None:
+                return self._unsupported_method()
+            global_instructions = agent == ['instructions','global']
+            workspace_instructions = bool(agent and len(agent) == 3 and agent[0] == 'workspaces'
+                                          and agent[2] == 'instructions')
+            if put and not (global_instructions or workspace_instructions):
                 return self._unsupported_method()
             origin = self._origin(mutation=True)
             session_route = path in ('/api/runtime/session', '/api/runtime/session/launch',
@@ -342,7 +353,7 @@ class RuntimeHandler(WorkbenchHandler):
                 from .agent_images import MAX_TURN_BODY_BYTES
                 maximum = MAX_TURN_BODY_BYTES
             else:
-                maximum = 2_200_000 if patch_route else 65536
+                maximum = 2_200_000 if patch_route else 200_000 if put else 65536
             if not self.server._write_slots.acquire(timeout=.25):
                 raise ApiError('RUNTIME_BUSY', '操作繁忙，请重新核对当前状态。', 503)
             write_slot = True
@@ -379,7 +390,11 @@ class RuntimeHandler(WorkbenchHandler):
             updater = self.server.desktop_updater
             if updater and updater.pending:
                 raise ApiError('UPDATER_APPLY_PENDING','更新已准备重启。',409)
-            if agent is not None and agent[:1] == ['updates']:
+            if put:
+                service = self.server.agent
+                with service._lock:
+                    result = service.instructions.save(agent[1] if workspace_instructions else None, body)
+            elif agent is not None and agent[:1] == ['updates']:
                 from .agent_http import mutate_update
                 result = mutate_update(self.server.agent,updater,agent[1:],body)
             elif agent is not None:

@@ -9,7 +9,8 @@ import type { Session, Skill, SkillCheck } from '@axis/protocol';
 import { useSocket } from '../../hooks/useSocket';
 
 export interface FeedbackFormProps {
-  skill: Skill;
+  skill: Pick<Skill, 'id'>;
+  auditSources?: { turnId: string; label: string }[];
   onSubmitted?: (evolutionId: string) => void;
 }
 
@@ -22,12 +23,12 @@ const CHECK_KINDS: Array<{ value: SkillCheck['kind']; label: string }> = [
 const availableChecks = CHECK_KINDS.filter(check =>
   import.meta.env.MODE === 'test' || check.value !== 'command-exit-zero');
 
-export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
+export function FeedbackForm({ skill, auditSources, onSubmitted }: FeedbackFormProps) {
   const { request } = useSocket();
   const [sessions, setSessions] = useState<Session[]>([]);
-  const [sessionId, setSessionId] = useState('');
+  const [sessionId, setSessionId] = useState(auditSources?.[0]?.turnId ?? '');
   const [rating, setRating] = useState<'positive' | 'negative' | null>(null);
-  const [reusable, setReusable] = useState(false);
+  const [reusable, setReusable] = useState(Boolean(auditSources));
   const [comment, setComment] = useState('');
   const [checks, setChecks] = useState<SkillCheck[]>([]);
   const [submitting, setSubmitting] = useState(false);
@@ -35,6 +36,7 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
   const [done, setDone] = useState<string | null>(null);
 
   useEffect(() => {
+    if (auditSources) return;
     let cancelled = false;
     void request<{ sessions?: Session[] } | Session[]>('session.list', { limit: 30 })
       .then((result) => {
@@ -45,18 +47,19 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
       })
       .catch(() => undefined);
     return () => { cancelled = true; };
-  }, [request]);
+  }, [auditSources, request]);
 
   const submit = async () => {
     setError(null);
     setDone(null);
     if (!rating) { setError('请先选择「有帮助」或「有问题」评价。'); return; }
     if (!sessionId) { setError('请选择反馈绑定的会话（该技能实际使用过的会话）。'); return; }
+    if (auditSources && !checks.length) { setError('请提供至少一项固定检查。'); return; }
     if (checks.some(c => !c.value.trim())) { setError('检查项的值不能为空。'); return; }
     setSubmitting(true);
     try {
       const cycle = await request<{ id: string }>('skill.feedback', {
-        skillId: skill.id, sessionId, rating, comment, checks,
+        skillId: skill.id, ...(auditSources ? { turnId: sessionId } : { sessionId }), rating, comment, checks,
         scope: reusable ? 'REUSABLE_PREFERENCE' : 'TASK_ONLY',
       });
       setDone(reusable
@@ -67,7 +70,7 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
       setComment('');
       setChecks([]);
       setRating(null);
-      setReusable(false);
+      setReusable(Boolean(auditSources));
       onSubmitted?.(cycle.id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -78,23 +81,27 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
 
   return (
     <div className="sk-feedback" data-form="feedback">
-      <div className="sk-section-title">反馈与进化</div>
+      <div className="sk-section-title">{auditSources ? 'AS-ASE PRUNE / RETIRE 评估' : '反馈与进化'}</div>
       <div className="sk-feedback-row">
         <div className="sk-rating-group" role="group" aria-label="评价">
           <button className="sk-rating-btn positive" aria-pressed={rating === 'positive'} onClick={() => setRating('positive')}>
-            <ThumbsUp size={14} aria-hidden /> 有帮助
+            <ThumbsUp size={14} aria-hidden /> {auditSources ? '确认原任务结果达标' : '有帮助'}
           </button>
-          <button className="sk-rating-btn negative" aria-pressed={rating === 'negative'} onClick={() => setRating('negative')}>
+          {!auditSources && <button className="sk-rating-btn negative" aria-pressed={rating === 'negative'} onClick={() => setRating('negative')}>
             <ThumbsDown size={14} aria-hidden /> 有问题
-          </button>
+          </button>}
         </div>
         <label className="sk-field">
           <span className="sk-field-label">绑定会话</span>
           <select className="sk-select" value={sessionId} onChange={e => setSessionId(e.target.value)} aria-label="绑定会话">
-            {sessions.length === 0 && <option value="">暂无会话</option>}
-            {sessions.map(s => (
-              <option key={s.id} value={s.id}>{s.title || s.id}，{new Date(s.updatedAt).toLocaleString()}</option>
-            ))}
+            {auditSources ? auditSources.map(source => <option key={source.turnId} value={source.turnId}>
+              {source.label} #{source.turnId.slice(-8)}
+            </option>) : <>
+              {sessions.length === 0 && <option value="">暂无会话</option>}
+              {sessions.map(s => (
+                <option key={s.id} value={s.id}>{s.title || s.id}，{new Date(s.updatedAt).toLocaleString()}</option>
+              ))}
+            </>}
           </select>
         </label>
       </div>
@@ -105,7 +112,7 @@ export function FeedbackForm({ skill, onSubmitted }: FeedbackFormProps) {
       </label>
 
       <label className="sk-switch">
-        <input type="checkbox" checked={reusable} onChange={event => setReusable(event.target.checked)} />
+        <input type="checkbox" checked={reusable} disabled={Boolean(auditSources)} onChange={event => setReusable(event.target.checked)} />
         <span className="sk-switch-track" aria-hidden />
         <span className="sk-field-label">适用于后续任务，允许按工作区策略发起隔离评估</span>
       </label>

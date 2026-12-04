@@ -1,0 +1,19 @@
+.skill-audit { min-width: 0; display: grid; gap: 12px; overflow-wrap: anywhere; }
+.skill-audit header, .skill-audit-summary { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.skill-audit header { justify-content: space-between; }
+.skill-audit h2 { margin: 0; font-size: 19px; }
+.skill-audit-summary span { padding: 8px 11px; border: 1px solid var(--border-subtle); border-radius: 8px; font-size: 14px; }
+.skill-audit-summary strong { font-size: 17px; }
+.skill-audit-filter { display: flex; align-items: center; gap: 6px; font-size: 14px; }
+.skill-audit-list, .skill-audit-pairs { display: grid; gap: 7px; list-style: none; margin: 0; padding: 0; }
+.skill-audit-list li {
+  display: grid; grid-template-columns: minmax(0, 2fr) minmax(78px, 1fr) minmax(0, 1.5fr) auto; gap: 8px;
+  align-items: center; padding: 10px 12px; border: 1px solid var(--border-subtle); border-radius: 9px;
+  background: var(--bg-elevated);
+}
+.skill-audit small { display: block; font-size: 12px; color: var(--text-secondary); }
+.skill-audit details { padding: 9px 0; }
+.skill-audit summary { cursor: pointer; margin-bottom: 9px; }
+@media (max-width: 650px) {
+  .skill-audit-list li { grid-template-columns: minmax(0, 1fr) auto; }
+}

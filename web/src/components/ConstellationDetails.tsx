@@ -1,7 +1,8 @@
 import { useState } from 'react';
 import { useSocket } from '../hooks/useSocket';
-import type { Constellation, ConstellationNode, EvolutionCycle } from '../lib/constellation';
+import { SKILL_HEALTH_LABEL, type Constellation, type ConstellationNode, type EvolutionCycle } from '../lib/constellation';
 import { ConfirmButton } from './ConfirmButton';
+import { FeedbackForm } from '../views/skills/FeedbackForm';
 
 const observations: Record<string, string> = {
   SOURCE_TOOL_FAILURE_REQUIRES_REVIEW: '来源回合含工具失败，需先核对执行环境。',
@@ -21,13 +22,18 @@ export function ConstellationDetails({ node, data, workspaceId, onRefresh, onSel
   const [busy, setBusy] = useState(false);
   const [triage, setTriage] = useState<Extract<ConstellationNode, { kind: 'evidence' }>>();
   const [comment, setComment] = useState('');
+  const [pruneOpen, setPruneOpen] = useState(false);
   const adjacent = new Set(data.edges.flatMap(edge => edge.source === node.id ? [edge.target]
     : edge.target === node.id ? [edge.source] : []));
   const linked = data.nodes.filter(item => adjacent.has(item.id));
   const versions = data.nodes.filter(item => item.kind === 'skill_version' && node.kind === 'skill' && item.skillId === node.skillId);
-  const cycles = data.nodes.filter(item => item.kind === 'evolution_cycle' && node.kind === 'skill' && item.skillId === node.skillId);
+  const cycles = data.nodes.filter((item): item is EvolutionCycle => item.kind === 'evolution_cycle'
+    && node.kind === 'skill' && item.skillId === node.skillId);
   const evidence = node.kind === 'evidence' ? [node] : linked.filter(item => item.kind === 'evidence');
   const targets = node.kind === 'skill' ? data.nodes.filter(item => item.kind === 'evidence' && item.skillId === node.id) : evidence;
+  const audit = 'audit' in node ? node.audit : undefined;
+  const risks = audit && (audit.healthStatus !== 'LEAN' || audit.conflict);
+  const overlaps = data.edges.filter(edge => edge.kind === 'SKILL_TRIGGER_OVERLAP' && (edge.source === node.id || edge.target === node.id));
 
   async function act(method: string, payload: Record<string, unknown>, success: string) {
     setBusy(true);
@@ -51,10 +57,29 @@ export function ConstellationDetails({ node, data, workspaceId, onRefresh, onSel
   }
   function links(items: ConstellationNode[]) {
     return <div className="constellation-detail-links">{items.map(item =>
-      <button type="button" className="button" key={item.id} onClick={() => onSelect(item)}>{item.label}</button>)}</div>;
+      <button type="button" className="button" key={item.id} onClick={() => onSelect(item)}>{item.label}{item.kind === "evidence" ? ` #${item.id.slice(-8)}` : ""}</button>)}</div>;
   }
 
   return <div className="constellation-detail">
+    {audit && <section className="constellation-health" aria-label="Skill 健康体检">
+      <h4>{SKILL_HEALTH_LABEL[audit.healthStatus]}{audit.conflict && audit.healthStatus !== 'CONFLICT_RISK' ? ' / 触发冲突' : ''}</h4>
+      <p>{audit.tokenCount.toLocaleString()} Token / 脚手架 {Math.round(audit.scaffoldingRatio * 100)}% / {audit.hardRuleCount} 条硬约束</p>
+      {overlaps.slice(0, 6).map(edge => {
+        const peer = data.nodes.find(item => item.id === (edge.source === node.id ? edge.target : edge.source));
+        return peer && <p key={peer.id}><button type="button" className="text-button" onClick={() => onSelect(peer)}>{peer.label}</button>
+          {Math.round((edge.similarity ?? 0) * 100)}% {edge.keywords?.join('、')}</p>;
+      })}
+      {risks && node.kind === 'skill' && !node.archived && (node.auditSources?.length
+        ? <><button type="button" className="button" aria-expanded={pruneOpen}
+            onClick={() => setPruneOpen(value => !value)}>
+            {audit.healthStatus === 'RETIRE_CANDIDATE' ? '发起 AS-ASE 退场评估' : '发起 AS-ASE PRUNE 评估'}
+          </button>
+          {pruneOpen && <FeedbackForm skill={{ id: node.skillId }} auditSources={node.auditSources} onSubmitted={onRefresh} />}
+        </>
+        : <p>发起评估需要此 Skill 的可核对交付回执。</p>)}
+      {risks && cycles.filter(cycle => cycle.canPrune || cycle.retireRecommended).slice(0, 1).map(cycle =>
+        <div key={cycle.id}>{verdict(cycle)}</div>)}
+    </section>}
     {node.kind === 'skill_discovery' && <>
       <p>已发现 SKILL.md，待导入版本链。</p>
       <button className="button" type="button" disabled={busy} onClick={() => void act('skill.import',
@@ -100,7 +125,7 @@ export function ConstellationDetails({ node, data, workspaceId, onRefresh, onSel
     {targets.filter(item => item.kind === 'evidence' && item.skillId && item.triageReady).slice(0, 4).map(item =>
       item.kind === 'evidence' && <button type="button" key={item.id} className="button"
         onClick={() => { setTriage(item); setComment(node.kind === 'memory' ? node.summary : item.detail); }}>
-        基于{item.label}发起 AS-ASE
+        基于{item.label} #{item.id.slice(-8)} 发起 AS-ASE
       </button>)}
     {triage && <form className="constellation-triage" onSubmit={event => {
       event.preventDefault();

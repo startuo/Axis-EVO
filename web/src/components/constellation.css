@@ -4,6 +4,8 @@
   --star-gold: #9a542a;
   --star-cold: #316875;
   --star-faint: #7e7371;
+  --star-conflict: #91464e;
+  --star-health: #a3652d;
   --text: var(--text-primary);
   --muted: var(--text-secondary);
   --border: var(--border-strong);
@@ -20,6 +22,8 @@
   --star-gold: #efbc73;
   --star-cold: #84b8be;
   --star-faint: #9196a2;
+  --star-conflict: #a6575e;
+  --star-health: #d88a4e;
 }
 [data-theme="light"][data-ui-style="obsidian-prism"] .constellation {
   --star-sky: #eaf0f4;
@@ -95,3 +99,11 @@
   .constellation-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .constellation-field { min-height: 310px; }
 }
+
+.constellation-key .conflict-line::before { border-color: var(--star-conflict); border-style: dashed; }
+.constellation-edge-hint {
+  position: absolute; top: 10px; left: 12px; right: 12px; width: fit-content; max-width: calc(100% - 24px);
+  padding: 6px 10px; border: 1px solid var(--star-conflict); border-radius: 8px;
+  background: var(--star-sky); color: var(--star-ink); overflow-wrap: anywhere; font-size: 13px; pointer-events: none;
+}
+.constellation-health { padding: 9px; border: 1px solid var(--border); border-radius: 9px; margin-block: 5px; }

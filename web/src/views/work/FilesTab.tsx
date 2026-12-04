@@ -226,7 +226,7 @@ export function FilesTab({ workspaceId, workspacePath, sessionId = null, request
 
   const structured = preview && 'kind' in preview ? preview : null;
   const markdown = selected !== null && previewKind(selected) === 'markdown';
-  const canWiden = structured?.kind === 'table' || structured?.kind === 'presentation' || structured?.kind === 'pdf';
+  const canWiden = structured && ['table', 'presentation', 'pdf', 'archive', 'database', 'ebook'].includes(structured.kind);
   const structuredBody = structured && (
     <Suspense fallback={<div className="tree-note">加载预览…</div>}>
       <OfficePreview key={selected} preview={structured} query={query} change={setQuery}

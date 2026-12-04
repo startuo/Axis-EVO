@@ -6,10 +6,11 @@ from pathlib import PurePosixPath
 import re
 from zipfile import BadZipFile, ZipFile
 
-from .agent_workspace import DOCUMENT_SUFFIXES, LEGACY_DOCUMENT_SUFFIXES, RASTER_SUFFIXES, fail, relative_path
+from .agent_workspace import (ARCHIVE_SUFFIXES, DATABASE_SUFFIXES, DOCUMENT_SUFFIXES, EXTRA_DOCUMENT_SUFFIXES,
+                              LEGACY_DOCUMENT_SUFFIXES, MAX_DOCUMENT_BYTES, MEDIA_SUFFIXES, RASTER_SUFFIXES,
+                              fail, file_suffix, relative_path)
 from .schemas import ApiError
 
-MAX_DOCUMENT_BYTES = 12 * 1024 * 1024
 MAX_EXPANDED_BYTES = 48 * 1024 * 1024
 MAX_XML_BYTES = 12 * 1024 * 1024
 MAX_COLUMNS = 96
@@ -20,7 +21,7 @@ MAX_SHEET_ROWS = 1_048_576
 MAX_SHEET_COLUMNS = 16_384
 WORD_XML = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
 TABLE_SUFFIXES = frozenset(('.xlsx', '.csv', '.tsv'))
-STRUCTURED_SUFFIXES = DOCUMENT_SUFFIXES | TABLE_SUFFIXES
+STRUCTURED_SUFFIXES = DOCUMENT_SUFFIXES | TABLE_SUFFIXES | EXTRA_DOCUMENT_SUFFIXES
 RAW_MIME = {
     '.pdf': 'application/pdf', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg',
     '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.svg': 'image/svg+xml',
@@ -312,21 +313,22 @@ def _bounded_integer(value, maximum):
 
 
 def read_preview(workspaces, wid, path, *, source='workspace', sheet=None, start_row=1,
-                 row_count=MAX_ROWS_PER_PAGE, start_page=1, end_page=None, max_chars=MAX_PREVIEW_CHARS):
+                 row_count=MAX_ROWS_PER_PAGE, start_page=1, end_page=None, max_chars=MAX_PREVIEW_CHARS,
+                 member_path=None):
     selected = relative_path(path, suffixes=STRUCTURED_SUFFIXES | LEGACY_DOCUMENT_SUFFIXES | RASTER_SUFFIXES | {'.svg'})
-    extension = PurePosixPath(selected).suffix.lower()
-    if extension in LEGACY_DOCUMENT_SUFFIXES:
-        fail('DOCUMENT_FORMAT_UNSUPPORTED', '旧版 Office 二进制格式无法预览，请另存为 .docx、.xlsx 或 .pptx。', 415)
+    extension = file_suffix(PurePosixPath(selected))
+    if member_path is not None and (extension not in ARCHIVE_SUFFIXES or type(member_path) is not str):
+        fail('DOCUMENT_RANGE_INVALID', '成员路径仅适用于归档预览。')
     start_row = _bounded_integer(start_row, 1_048_576)
     _bounded_integer(row_count, MAX_ROWS_PER_PAGE)
     _bounded_integer(start_page, 100_000)
     if end_page is not None:
         _bounded_integer(end_page, 100_000)
-    if sheet is not None and (type(sheet) is not str or not sheet or len(sheet) > 80):
+    if sheet is not None and (type(sheet) is not str or not sheet or len(sheet) > (256 if extension in DATABASE_SUFFIXES else 80)):
         fail('DOCUMENT_RANGE_INVALID', '请选择有效的工作表名称。')
     budget = _TextBudget(_bounded_integer(max_chars, MAX_PREVIEW_CHARS))
     meta, raw = workspaces.read_material(wid, source, selected,
-        suffixes=STRUCTURED_SUFFIXES | set(RAW_MIME), limit=MAX_DOCUMENT_BYTES)
+        suffixes=STRUCTURED_SUFFIXES | LEGACY_DOCUMENT_SUFFIXES | set(RAW_MIME), limit=MAX_DOCUMENT_BYTES)
     try:
         if extension in DOCUMENT_SUFFIXES - {'.pdf'}:
             _check_office(raw)
@@ -340,6 +342,30 @@ def read_preview(workspaces, wid, path, *, source='workspace', sheet=None, start
             result = _presentation(raw, budget, start_page, end_page)
         elif extension == '.pdf':
             result = _pdf(raw, budget, start_page, end_page)
+        elif extension in ARCHIVE_SUFFIXES:
+            from .agent_preview_archives import archive_preview
+            result = archive_preview(raw, extension, budget, MAX_EXPANDED_BYTES,
+                                     start=start_row, count=row_count, member_path=member_path)
+        elif extension == '.epub':
+            from .agent_preview_archives import book_preview
+            result = book_preview(raw, budget, MAX_EXPANDED_BYTES, start_page, end_page, _window, _safe_xml)
+        elif extension == '.rtf':
+            from .agent_preview_text import rtf_preview
+            result = rtf_preview(raw, budget)
+        elif extension == '.eml':
+            from .agent_preview_text import mail_preview
+            result = mail_preview(raw, budget)
+        elif extension in DATABASE_SUFFIXES:
+            from .agent_preview_sqlite import sqlite_preview
+            result = sqlite_preview(raw, budget, sheet=sheet, start=start_row, count=row_count)
+        elif extension in MEDIA_SUFFIXES:
+            from .agent_preview_media import media_preview
+            result = media_preview(raw, extension)
+        elif extension in LEGACY_DOCUMENT_SUFFIXES:
+            if not raw.startswith(bytes.fromhex('D0CF11E0A1B11AE1')):
+                fail('DOCUMENT_FORMAT_UNSUPPORTED', '内容无有效的旧版 Office 文件头。', 415)
+            target = extension + 'x'
+            result = {'kind':'legacy_office','text':f'旧版 Office 二进制文件，请在本机 Office 中另存为 {target} 后读取。'}
         else:
             result = {'kind':'image', 'mediaType':checked_raw_type(extension, raw)}
     except ApiError:
@@ -403,18 +429,41 @@ def read_document(workspaces, wid, path, **options):
             parts.extend(_markdown_table(table) for table in slide['tables'])
             if slide['notes']:
                 parts.append('演讲者备注\n'+slide['notes'])
+    elif kind == 'archive':
+        parts = ([preview['memberText']] if 'memberPath' in preview else
+                 _archive_listing(preview))
+    elif kind == 'database':
+        parts = ([_markdown_table([preview['header'], *preview['rows']])] if preview['sheet'] is not None else
+                 [f"{row['name']}（{'至少 ' if row['lowerBound'] else ''}{row['rowEstimate']} 行）\n{row['ddl']}"
+                  for row in preview['tables']])
+    elif kind == 'email':
+        parts = [*[f'{key}  {value}' for key,value in preview['headers'].items()], preview['text'],
+                 *[f"附件 {item['name']}  {item['sizeBytes'] if item['sizeBytes'] is not None else '未知'} B"
+                   for item in preview['attachments']]]
+    elif kind == 'media':
+        parts = [f'{key}  {value}' for key,value in preview['properties'].items()]
+    elif kind in ('rich_text', 'legacy_office'):
+        parts = [preview['text']]
     else:
-        parts = [f"## 第 {page['page']} 页\n{page['text']}" for page in preview['pages']]
+        parts = [f"## 第 {page['page']} 页{' ' + page['title'] if page.get('title') else ''}\n{page['text']}"
+                 for page in preview['pages']]
     text = '\n\n'.join(parts)
     if kind == 'pdf' and preview['scanLikely']:
         text += '\n\n这些页的文本很少，可能是扫描件。可以截图或转成图片后提交视觉识别。'
     partial = (preview['truncated'] or len(text) > maximum or preview.get('nextPage') is not None
         or preview.get('nextRow') is not None or options.get('start_page', 1)>1 or options.get('start_row', 1)>1)
-    public = {key:value for key,value in preview.items() if key not in ('blocks','slides','pages','rows','header','truncated')}
+    public = {key:value for key,value in preview.items() if key not in (
+        'blocks','slides','pages','rows','header','truncated','text','memberText','members','tables','headers','attachments')}
     result = {**public,'content':text[:maximum],'coverage':'PARTIAL' if partial else 'FULL',
               'truncated':partial,'trust':'UNTRUSTED_MATERIAL'}
     workspaces.providers.check_text(result['content'])
     return result
+
+
+def _archive_listing(preview):
+    return [f"{entry['path']}  {entry['sizeBytes']} B / "
+            f"{entry['compressedBytes'] if entry['compressedBytes'] is not None else '未知'} B"
+            for entry in preview['members']]
 
 
 def _markdown_table(rows):

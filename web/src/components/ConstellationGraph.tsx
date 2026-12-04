@@ -7,7 +7,7 @@ import { ConstellationDetails } from './ConstellationDetails';
 import './constellation.css';
 
 const FILTERS = [
-  ['all', '全部'], ['evolution', 'Skill 自进化'], ['pitfall', '避坑驱动链'], ['l0', '工作区 L0'],
+  ['all', '全部'], ['evolution', 'Skill 自进化'], ['pitfall', '避坑驱动链'], ['l0', '工作区 L0'], ['health', '仅看臃肿/冲突体检'],
 ] as const;
 type Filter = typeof FILTERS[number][0];
 
@@ -21,6 +21,8 @@ function filterGraph(data: Constellation | undefined, filter: Filter) {
       : edge.kind === 'EVIDENCE_BACKS_MEMORY' && pitfallIds.has(edge.target) ? [edge.source] : []));
   const nodes = data.nodes.filter(node => filter === 'evolution'
     ? node.kind !== 'memory' && node.kind !== 'evidence'
+    : filter === 'health' ? (node.kind === 'skill' || node.kind === 'skill_discovery') && node.audit
+      && (node.kind !== 'skill' || !node.archived) && (node.audit.healthStatus !== 'LEAN' || node.audit.conflict)
     : filter === 'l0' ? node.kind === 'memory' && node.l0
       : pitfallIds.has(node.id) || relatedIds.has(node.id));
   const ids = new Set(nodes.map(node => node.id));
@@ -34,13 +36,14 @@ export default function ConstellationGraph({ workspaceId, conversationId, initia
   const [filter, setFilter] = useState<Filter>(initialFilter);
   const [picked, setPicked] = useState(initialNode);
   const [reset, setReset] = useState(0);
+  const [linkHint, setLinkHint] = useState('');
   const canvas = useRef<HTMLCanvasElement>(null);
   const focus = useRef('');
   const { nodes, edges } = useMemo(() => filterGraph(data, filter), [data, filter]);
   const node = nodes.find(item => item.id === picked);
   focus.current = node?.id ?? '';
   useEffect(() => {
-    if (canvas.current && nodes.length) return mountStarCanvas(canvas.current, nodes, edges, setPicked, () => focus.current);
+    if (canvas.current && nodes.length) return mountStarCanvas(canvas.current, nodes, edges, setPicked, () => focus.current, setLinkHint);
   }, [nodes, edges, reset]);
 
   if (error) return <div className="constellation-empty" role="alert">{error} <button className="button" onClick={reload}>重试</button></div>;
@@ -77,9 +80,11 @@ export default function ConstellationGraph({ workspaceId, conversationId, initia
             <GitFork size={25} aria-hidden />
             <p>{filter === 'all' ? '工作区还没有 Skill 或记忆记录' : '当前筛选下没有星点'}</p>
           </div>}
+          {linkHint && <output className="constellation-edge-hint">{linkHint}</output>}
           <div className="constellation-key" aria-hidden="true">
             <span className="gold-line">避坑驱动</span><span className="blue-line">版本演化</span>
             <span className="gray-line">失败回执</span><span className="dashed-line">记忆取代</span>
+            <span className="conflict-line">触发冲突</span>
           </div>
         </div>
         {node && (

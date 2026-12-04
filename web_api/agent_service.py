@@ -37,6 +37,7 @@ from .agent_stall import DEFAULT_READ_STEPS, SUGGESTED_ACTIONS, StallDetector, r
 from .agent_verifier import current_artifact_witness, run_verification
 from .agent_metrics import current_context, invoke_completion, output_token_limit, summarize, take_usage
 from .agent_prefix import PrefixProbe, RequestPrefix
+from .agent_instructions import AgentInstructions
 from .agent_fileops import MUTATIONS, TEXT_EDITS, paths as mutation_paths
 from .schemas import ApiError, strict_json, no_redirected_parents
 
@@ -91,6 +92,7 @@ class AgentService:
         self.runtime,self.browser=runtime,browser
         self.store=AgentStore(runtime.config.data_dir)
         self.workspaces=AgentWorkspaces(self.store,runtime.providers)
+        self.instructions=AgentInstructions(runtime.config.data_dir,self.workspaces)
         self._lock=threading.RLock()
         self._pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='axis-agent')
         self._closed=False
@@ -544,7 +546,10 @@ class AgentService:
             if not cid and command == 'compact':
                 fail('AGENT_COMPACT_REQUIRES_HISTORY', '请在有历史记录的会话中使用 /compact。', 409)
             if not cid:
-                cid=self.store.append('conversation',{'title':prompt[:80], **({'sideChat':True} if side_chat else {})},wid)['id']
+                frozen = {} if evaluation else self.instructions.freeze(wid)
+                conversation = self.store.append('conversation', {
+                    'title':prompt[:80], **({'sideChat':True} if side_chat else {}), **frozen}, wid)
+                cid = conversation['id']
             history=context_messages if context_messages is not None else self._history_messages(cid, profile=profile)
             if command == 'compact' and not history:
                 fail('AGENT_COMPACT_REQUIRES_HISTORY', '当前会话尚无可整理的历史记录。', 409)
@@ -557,6 +562,7 @@ class AgentService:
                     'sourceGrantIds':sorted(s['id'] for s in workspace['sources'] if s['enabled']),
                     'requestSha256':request_sha,'browserBindingId':binding,'evaluation':evaluation,'forcedSkill':forced_skill,
                     'executionPolicyId':policy['id'],'continuedFrom':continued, **contract,
+                    'instructionsSha256':None if evaluation else conversation['payload'].get('instructionsSha256'),
                     'contextMessages':[*history,*continuation], 'continuationMessageCount':len(continuation)},
                     wid,cid,identity=tid)
             self._active[tid]=turn
@@ -633,7 +639,12 @@ class AgentService:
         user_message = {'role':'user','content':turn['payload']['prompt']}
         if images := turn['payload'].get('images'):
             user_message['_images'] = images
-        messages=[{'role':'system','content':SYSTEM}, *history]
+        system = SYSTEM
+        if not evaluation and turn['payload'].get('instructionsSha256'):
+            frozen = self.store.get(turn['parentId'],'conversation')['payload']
+            if frozen['instructionsPrefix']:
+                system += '\n\n' + frozen['instructionsPrefix']
+        messages=[{'role':'system','content':system}, *history]
         if not reuse_policy:
             messages.append(policy_message)
         if enabled and (snapshot := bind_snapshot(self,turn,history)):
@@ -915,6 +926,8 @@ class AgentService:
                             return
                 for notice in post_edit_notices:
                     self._context_notice(turn, messages, notice)
+                if stall is not None and (notice := stall.take_memory_notice()):
+                    self._context_notice(turn, messages, {'role':'user','content':notice})
                 if changed and command_ran and not proactive_check and not turn['payload'].get('evaluation'):
                     # Offer the configured result before the model spends more
                     # turns debugging an improvised test command. Run once here.

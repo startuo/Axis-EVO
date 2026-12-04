@@ -1,7 +1,7 @@
 {
-  "version": "0.1.0 Preview M11",
-  "versionTuple": [0, 1, 0, 110],
+  "version": "0.1.0 Preview M12",
+  "versionTuple": [0, 1, 0, 120],
   "channel": "preview",
-  "tag": "M11",
-  "releaseNotes": "M11 adds an independent Windows desktop workbench and brings evidence-driven Skill evolution into the workspace."
+  "tag": "M12",
+  "releaseNotes": "M12 adds frozen workspace instructions, safe read-only previews, Skill health review and numeric preview update support."
 }

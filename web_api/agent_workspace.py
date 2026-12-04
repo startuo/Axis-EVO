@@ -12,17 +12,24 @@ from .schemas import ApiError, no_redirected_parents, public_text
 
 MAX_FILE_BYTES = 128 * 1024
 MAX_READ_FILE_BYTES = 4 * 1024 * 1024
+MAX_DOCUMENT_BYTES = 12 * 1024 * 1024
 MAX_SCAN_ENTRIES = 2000
 MAX_SEARCH_BYTES = 8 * 1024 * 1024
 TEXT_SUFFIXES = frozenset(('.md','.markdown','.mdx','.txt','.rst','.csv','.tsv','.json','.yaml','.yml','.toml',
     '.py','.js','.mjs','.cjs','.ts','.tsx','.jsx','.html','.css','.scss','.c','.h','.cpp','.rs','.go','.java','.xml','.sql',
-    '.sh','.ps1','.bat','.cmd','.ini','.cfg','.lock','.vue','.svelte'))
+    '.sh','.ps1','.bat','.cmd','.ini','.cfg','.lock','.vue','.svelte','.jsonl','.ndjson','.log','.graphql',
+    '.proto','.dart','.kt','.swift','.rb','.php','.lua','.r','.tex','.diff','.patch'))
 DOCUMENT_SUFFIXES = frozenset(('.pdf', '.docx', '.xlsx', '.pptx'))
 RASTER_SUFFIXES = frozenset(('.png', '.jpg', '.jpeg', '.webp', '.gif'))
 LEGACY_DOCUMENT_SUFFIXES = frozenset(('.doc', '.xls', '.ppt'))
-PREVIEW_SUFFIXES = TEXT_SUFFIXES | DOCUMENT_SUFFIXES | RASTER_SUFFIXES | LEGACY_DOCUMENT_SUFFIXES | {'.svg'}
+ARCHIVE_SUFFIXES = frozenset(('.zip', '.tar', '.tgz', '.tar.gz'))
+DATABASE_SUFFIXES = frozenset(('.sqlite', '.sqlite3', '.db'))
+MEDIA_SUFFIXES = frozenset(('.bmp', '.tif', '.tiff', '.mp3', '.wav', '.mp4', '.mkv'))
+EXTRA_DOCUMENT_SUFFIXES = ARCHIVE_SUFFIXES | DATABASE_SUFFIXES | MEDIA_SUFFIXES | {'.epub', '.rtf', '.eml'}
+PREVIEW_SUFFIXES = (TEXT_SUFFIXES | DOCUMENT_SUFFIXES | RASTER_SUFFIXES | LEGACY_DOCUMENT_SUFFIXES
+                    | EXTRA_DOCUMENT_SUFFIXES | {'.svg'})
 TEXT_NAMES = frozenset(('makefile','dockerfile','license','readme','py.typed'))
-PUBLIC_DOTFILES = frozenset(('.gitignore','.gitattributes','.editorconfig','.prettierrc','.prettierrc.json','.eslintrc.json'))
+PUBLIC_DOTFILES = frozenset(('.env.example','.gitignore','.gitattributes','.editorconfig','.prettierrc','.prettierrc.json','.eslintrc.json'))
 EXCLUDED = frozenset(('.git','.svn','.hg','.local','.axis-evo','.ssh','.aws','.azure','.gnupg','.config',
     'node_modules','__pycache__','.venv','venv','dist','build','.cache','appdata','windows','program files',
     'program files (x86)','$recycle.bin','system volume information'))
@@ -47,6 +54,16 @@ def bounded_text(value, limit=256):
     return value.strip()
 
 
+def file_suffix(path):
+    return '.tar.gz' if path.name.lower().endswith('.tar.gz') else path.suffix.lower()
+
+
+def allowed_file(path, suffixes):
+    name = path.name.lower()
+    return (file_suffix(path) in suffixes or name in TEXT_NAMES or name in PUBLIC_DOTFILES
+            ) and name not in ('credentials.json', 'secrets.json', '.env')
+
+
 def relative_path(value, *, suffixes=TEXT_SUFFIXES):
     if type(value) is not str or not value or len(value) > 512 or '\\' in value or ':' in value or '\x00' in value:
         fail('WORKSPACE_PATH_DENIED', '工具需要工作区内的相对路径。', 403)
@@ -54,8 +71,7 @@ def relative_path(value, *, suffixes=TEXT_SUFFIXES):
     if path.is_absolute() or any(p in ('..','.') or p.startswith('.') and not (i==len(path.parts)-1 and p in PUBLIC_DOTFILES)
             or p.lower() in EXCLUDED for i,p in enumerate(path.parts)):
         fail('WORKSPACE_PATH_DENIED', '此路径不在可用的材料范围内。', 403)
-    if (path.suffix.lower() not in suffixes and path.name.lower() not in TEXT_NAMES and path.name not in PUBLIC_DOTFILES
-            or path.name.lower() in ('credentials.json','secrets.json')):
+    if not allowed_file(path, suffixes):
         fail('WORKSPACE_FILE_TYPE', '当前工具仅处理授权目录中的普通文本文件。', 403)
     return path.as_posix()
 
@@ -173,7 +189,7 @@ class AgentWorkspaces:
 
     def read_material(self, workspace_id, source_id, path, *, suffixes, limit):
         path = relative_path(path, suffixes=suffixes)
-        if PurePosixPath(path).suffix.lower() not in suffixes:
+        if file_suffix(PurePosixPath(path)) not in suffixes:
             fail('DOCUMENT_FORMAT_UNSUPPORTED', '此文件格式无法预览或解析。', 415)
         resolver = self.resolver(workspace_id, source_id)
         try:
@@ -271,14 +287,17 @@ class AgentWorkspaces:
                             name=relative_path(Path(entry.path).relative_to(resolver.root).as_posix(), suffixes=suffixes)
                         except ApiError:
                             continue
-                        if info.st_size>MAX_READ_FILE_BYTES:
+                        document_suffixes = DOCUMENT_SUFFIXES | EXTRA_DOCUMENT_SUFFIXES | LEGACY_DOCUMENT_SUFFIXES | RASTER_SUFFIXES | {'.svg'}
+                        maximum = MAX_DOCUMENT_BYTES if file_suffix(PurePosixPath(name)) in document_suffixes else MAX_READ_FILE_BYTES
+                        if info.st_size>maximum:
                             oversized+=1
                             continue
                         found.append({'sourceId':source_id,'path':name,'sizeBytes':info.st_size})
                 if truncated:
                     break
         return {'files':sorted(found,key=lambda f:f['path'].casefold()),'truncated':truncated or oversized>0,
-            'entriesExamined':visited,'oversizedFilesSkipped':oversized,'maximumFileBytes':MAX_READ_FILE_BYTES}
+            'entriesExamined':visited,'oversizedFilesSkipped':oversized,
+            'maximumFileBytes':MAX_DOCUMENT_BYTES if suffixes & EXTRA_DOCUMENT_SUFFIXES else MAX_READ_FILE_BYTES}
 
     def search(self, workspace_id, query, source_id=None):
         query=bounded_text(query,160)

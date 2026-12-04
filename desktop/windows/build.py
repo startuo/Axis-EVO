@@ -190,7 +190,7 @@ def portable_memory(build, target, exe, cache):
 
 def main():
     parser = ArgumentParser(description=__doc__)
-    parser.add_argument('--output', type=Path, default=ROOT / '.local/m11-build')
+    parser.add_argument('--output', type=Path, default=ROOT / '.local/m12-build')
     parser.add_argument('--download-cache', type=Path)
     parser.add_argument('--build-memory-standalone', action='store_true')
     parser.add_argument('--skip-npm-ci', action='store_true',

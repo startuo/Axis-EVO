@@ -37,6 +37,7 @@ const HalftoneCloudCanvas = lazy(() => import('./components/HalftoneCloudCanvas'
 const SettingsView = lazy(() => import('./views/settings/SettingsView').then(module => ({ default: module.SettingsView })));
 const SkillsView = lazy(() => import('./views/skills/SkillsView').then(module => ({ default: module.SkillsView })));
 const MemoryView = lazy(() => import('./views/memory/MemoryView'));
+const InstructionsEditor = lazy(() => import('./views/settings/InstructionsEditor'));
 const ThesisVaultView = lazy(() => import('./views/thesis/ThesisVaultView'));
 const AgentsView = import.meta.env.MODE === 'test'
   ? lazy(() => import('./views/agents/AgentsView').then(module => ({ default: module.AgentsView })))
@@ -90,6 +91,7 @@ function Shell() {
     () => typeof window !== 'undefined' && window.innerWidth <= 1023,
   );
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const [instructionsOpen, setInstructionsOpen] = useState(false);
   const [greetingTick, setGreetingTick] = useState(0);
   const [drafts] = useState(createComposerDrafts);
   const [cloudPulse, setCloudPulse] = useState<{ seq: number; x: number; y: number } | null>(null);
@@ -301,6 +303,7 @@ function Shell() {
         selection={selection}
         onSelect={handleSelect}
         onNewTask={handleNewTask}
+        onOpenInstructions={() => { setDrawerOpen(false); setInstructionsOpen(true); }}
         route={route}
         navigate={(next) => { setDrawerOpen(false); navigate(next); }}
         theme={theme}
@@ -309,6 +312,10 @@ function Shell() {
         open={drawerOpen}
         collapsed={sidebarCollapsed && !drawerOpen}
       />
+      {instructionsOpen && <Suspense fallback={null}>
+        <InstructionsEditor workspaceId={contextWorkspaceId ?? undefined} workspaceName={contextWorkspace?.name}
+          onClose={() => setInstructionsOpen(false)} />
+      </Suspense>}
       <div className="main">
         <ConnectionBanner status={status} />
         <TopBar

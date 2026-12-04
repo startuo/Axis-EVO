@@ -37,6 +37,7 @@ namespace AxisEvo.Desktop
         private bool quitting;
         private bool revealing;
         private Process runtime;
+        private bool runtimeHelp;
         private string workbench;
         private string updateName;
         private string updateHash;
@@ -478,6 +479,11 @@ namespace AxisEvo.Desktop
 
         private async void OpenWorkbench()
         {
+            if (runtimeHelp)
+            {
+                OpenExternal(WorkbenchHost.RuntimeHelp);
+                return;
+            }
             if (workbench == null || host != null) return;
             open.Hide();
             try
@@ -490,8 +496,8 @@ namespace AxisEvo.Desktop
                     if (browserFallback) OpenExternal(workbench);
                     else
                     {
+                        runtimeHelp = true;
                         open.Text = "获取 WebView2 Runtime";
-                        open.Click += delegate { OpenExternal(WorkbenchHost.RuntimeHelp); };
                         PositionOpenButton();
                         open.Show();
                     }

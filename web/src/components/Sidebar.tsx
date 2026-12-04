@@ -9,7 +9,7 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
   BookOpen, Bot, ChevronDown, Folder, LoaderCircle, Moon, PanelLeftClose, PanelLeftOpen,
-  Pin, PinOff, Search, Settings, Sparkles, SquarePen, Sun,
+  FileText, Pin, PinOff, Search, Settings, Sparkles, SquarePen, Sun,
 } from 'lucide-react';
 import type { Session, Task, Workspace } from '@axis/protocol';
 import type { Route } from '../hooks/useHashRoute';
@@ -78,6 +78,7 @@ export interface SidebarProps {
   selection: WorkSelection | null;
   onSelect: (sel: WorkSelection) => void;
   onNewTask: () => void;
+  onOpenInstructions?: () => void;
   route: Route;
   navigate: (r: Route) => void;
   theme: 'dark' | 'light';
@@ -89,7 +90,7 @@ export interface SidebarProps {
 
 export function Sidebar({
   sessions, workspaces, workspaceId, onWorkspaceChange, selection, onSelect, onNewTask, route, navigate,
-  theme, onToggleTheme, onToggleCollapsed, open, collapsed,
+  theme, onToggleTheme, onToggleCollapsed, open, collapsed, onOpenInstructions,
 }: SidebarProps) {
   const reduce = useReducedMotion();
   const { tasks, sessions: liveSessions, loading, error, reload } = useWorkData();
@@ -447,6 +448,11 @@ export function Sidebar({
           </button>
         </RailTip>
         <div className="sb-footer-actions">
+          {onOpenInstructions && <RailTip enabled={collapsed} label="AGENTS.md">
+            <button type="button" className="icon-button" title="AGENTS.md" aria-label="编辑 AGENTS.md" onClick={onOpenInstructions}>
+              <FileText size={15} aria-hidden />
+            </button>
+          </RailTip>}
           {!collapsed && (
             <button className="icon-button" title="刷新列表" aria-label="刷新列表" onClick={() => void reload()}>
               <LoaderCircle size={14} aria-hidden className={loading ? 'spin' : ''} />

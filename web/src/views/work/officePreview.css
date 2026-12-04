@@ -33,3 +33,15 @@
 .doc-image-scroll img { display: block; max-width: none; }
 .doc-image-scroll.fitted { display: grid; place-items: center; }
 .doc-image-scroll.fitted img { max-width: 100%; max-height: 100%; object-fit: contain; }
+
+.doc-extra-list, .doc-rich { padding: 12px 14px; min-width: 0; overflow-wrap: anywhere; }
+.doc-rich pre, .doc-extra-table pre { white-space: pre-wrap; overflow-wrap: anywhere; font: inherit; }
+.doc-extra-row { display: flex; gap: 8px 12px; flex-wrap: wrap; align-items: center; padding: 8px 0; }
+.doc-extra-row > :first-child { flex: 1 1 150px; min-width: 0; overflow-wrap: anywhere; }
+.doc-extra-row small { font-size: 12px; color: var(--text-secondary); }
+.doc-extra-table { border-bottom: 1px solid var(--border-subtle); }
+.doc-extra-note, .doc-extra-page { padding-inline: 12px; }
+.doc-info { display: grid; gap: 6px; }
+.doc-info > div { display: grid; grid-template-columns: minmax(75px, 1fr) minmax(0, 3fr); gap: 8px; }
+.doc-info dt, .doc-info dd { margin: 0; }
+.doc-info dt { color: var(--text-secondary); }

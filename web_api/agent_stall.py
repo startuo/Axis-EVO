@@ -2,6 +2,7 @@
 from collections import deque
 import hashlib
 import os
+import unicodedata
 from tempfile import NamedTemporaryFile
 
 from .agent_project import snapshot
@@ -15,6 +16,12 @@ EDIT_WINDOW = 12
 UNCHANGED_FAILURE_LIMIT = 4
 READ_TOOLS = frozenset(('read_file', 'read_document', 'list_files', 'list_directory', 'search',
     'project_overview', 'git_status', 'git_diff', 'git_log', 'inspect_changes'))
+MEMORY_READ_STEPS = 4
+MEMORY_READS = frozenset(('memory_search', 'memory_read', 'session_search'))
+MEMORY_CONVERGENCE_NOTICE = (
+    '宿主检索提示：所需记忆已检索到。请基于现有证据完成回答或采取已授权的行动，避免重复查询。'
+    '只有存在明确证据缺口时才继续定向检索。'
+)
 SUGGESTED_ACTIONS = ('ADD_CONSTRAINTS', 'REDUCE_CONTRACT', 'KEEP_SNAPSHOT')
 
 
@@ -30,10 +37,71 @@ class StallDetector:
         self.failures = {}
         self.last_edit = None
         self.last_observation = None
+        self.memory_steps = deque(maxlen=MEMORY_READ_STEPS)
+        self.memory_queries = set()
+        self.memory_hits = set()
+        self.memory_full = set()
+        self.memory_idle = 0
+        self.memory_notice_pending = False
+        self.memory_notice_sent = False
+
+    def _observe_memory(self, step, name, args, result):
+        if name not in MEMORY_READS:
+            self.memory_steps.clear()
+            self.memory_queries.clear()
+            self.memory_hits.clear()
+            self.memory_full.clear()
+            self.memory_idle = 0
+            self.memory_notice_pending = False
+            return None
+        self.memory_steps.append(step)
+        if result['status'] != 'SUCCESS':
+            return None
+        data = result['data']
+        repeated = False
+        if name == 'memory_read':
+            hit = data.get('item', {}).get('id')
+            progress = bool(hit and hit not in self.memory_full)
+            if hit:
+                self.memory_full.add(hit)
+                self.memory_hits.add(('memory', hit))
+        else:
+            query = ' '.join(unicodedata.normalize('NFKC', args['query']).casefold().split())
+            filters = (args.get('scope', 'all'), args.get('category'))
+            key = (name, query, filters)
+            repeated = bool(data) and key in self.memory_queries
+            if data:
+                self.memory_queries.add(key)
+            hits = ({('memory', item['id']) for item in data.get('items', ())}
+                    | {('session', item['recordId']) for item in data.get('records', ())})
+            progress = bool(hits - self.memory_hits)
+            self.memory_hits.update(hits)
+        if progress:
+            self.memory_idle = 0
+            self.memory_notice_pending = False
+            return None
+        self.memory_idle += 1
+        if not self.memory_hits or not (repeated or self.memory_idle >= MEMORY_READ_STEPS - 1):
+            return None
+        if self.memory_notice_sent and self.memory_idle >= MEMORY_READ_STEPS - 1:
+            return _trigger('READ_ONLY_SPIN', self.memory_steps, lane='OVER_RETRIEVAL')
+        if not self.memory_notice_sent:
+            self.memory_notice_pending = True
+        return None
+
+    def take_memory_notice(self):
+        if not self.memory_notice_pending:
+            return None
+        self.memory_notice_pending = False
+        self.memory_notice_sent = True
+        self.memory_idle = 0
+        return MEMORY_CONVERGENCE_NOTICE
 
     def tool(self, number, call_id, name, args, result, *, artifact=None):
         step = {'step':number, 'callId':call_id, 'tool':name}
         self.last_observation = step
+        if detected := self._observe_memory(step, name, args, result):
+            return detected
         if name in READ_TOOLS and result['status'] == 'SUCCESS':
             # Prefer the actual returned file range over requested pagination knobs.
             data = result.get('data', {})

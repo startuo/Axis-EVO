@@ -5,7 +5,7 @@ type Link = { source: Star; target: Star; edge: ConstellationEdge };
 type Point = { x: number; y: number };
 
 export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationNode[], edges: ConstellationEdge[],
-  choose: (id: string) => void, selected: () => string) {
+  choose: (id: string) => void, selected: () => string, linkHint?: (value: string) => void) {
   const ctx = canvas.getContext('2d');
   if (!ctx) return () => {};
   const degree = new Map<string, number>();
@@ -14,8 +14,9 @@ export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationN
     degree.set(edge.target, (degree.get(edge.target) ?? 0) + 1);
   }
   const stars = new Map(nodes.map((node, index) => {
-    const angle = index * 2.399963;
-    const distance = 34 * Math.sqrt(index);
+    const compactGroup = nodes.length > 1 && nodes.length <= 4;
+    const angle = compactGroup ? index * 2 * Math.PI / nodes.length : index * 2.399963;
+    const distance = compactGroup ? 92 : 34 * Math.sqrt(index);
     const radius = node.kind === 'skill' ? Math.min(18, 10 + Math.sqrt(degree.get(node.id) ?? 0)) : 6;
     return [node.id, { node, x: Math.cos(angle) * distance, y: Math.sin(angle) * distance,
       vx: 0, vy: 0, radius, pinned: false } satisfies Star];
@@ -32,7 +33,7 @@ export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationN
   let held: { star?: Star; origin: Point; last: Point; moved: boolean } | undefined;
   let frame = 0, tick = 0;
   let oldTheme = '';
-  let ink = '', gold = '', cold = '', faint = '', sky = '';
+  let ink = '', gold = '', cold = '', faint = '', sky = '', conflictInk = '', healthInk = '';
   const resize = new ResizeObserver(([entry]) => {
     const first = width === 0;
     ({ width, height } = entry.contentRect);
@@ -102,6 +103,8 @@ export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationN
       cold = style.getPropertyValue('--star-cold');
       faint = style.getPropertyValue('--star-faint');
       sky = style.getPropertyValue('--star-sky');
+      conflictInk = style.getPropertyValue('--star-conflict');
+      healthInk = style.getPropertyValue('--star-health');
     }
     selection = selected();
     if (tick++ < 160 && !media.matches) relax();
@@ -120,10 +123,11 @@ export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationN
       const related = !focus || link.edge.source === focus || link.edge.target === focus;
       if (related && focus) { adjacent.add(link.edge.source); adjacent.add(link.edge.target); }
       const bright = link.edge.kind === 'PITFALL_TRIGGERS_SKILL';
-      ctx!.globalAlpha = related ? (bright ? .96 : .53) : .14;
-      ctx!.strokeStyle = bright ? gold : link.edge.kind === 'SKILL_EVOLVED_TO' ? cold : faint;
-      ctx!.lineWidth = bright ? 1.65 : 1;
-      ctx!.setLineDash(link.edge.kind === 'MEMORY_SUPERSEDES' ? [4, 5] : []);
+      const conflict = link.edge.kind === 'SKILL_TRIGGER_OVERLAP';
+      ctx!.globalAlpha = related ? (bright || conflict ? .96 : .53) : .14;
+      ctx!.strokeStyle = conflict ? conflictInk : bright ? gold : link.edge.kind === 'SKILL_EVOLVED_TO' ? cold : faint;
+      ctx!.lineWidth = bright || conflict ? 1.65 : 1;
+      ctx!.setLineDash(conflict || link.edge.kind === 'MEMORY_SUPERSEDES' ? [4, 5] : []);
       ctx!.beginPath();
       ctx!.moveTo(a.x, a.y);
       ctx!.lineTo(b.x, b.y);
@@ -162,7 +166,17 @@ export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationN
         ctx!.arc(at.x, at.y, radius + 5, 0, Math.PI * 2);
         ctx!.stroke();
       }
-      if (!emphasis && (focus || star.node.kind !== 'skill')) continue;
+      const audit = 'audit' in star.node ? star.node.audit : undefined;
+      if (audit && (audit.healthStatus === 'BLOATED' || audit.healthStatus === 'RETIRE_CANDIDATE')) {
+        ctx!.strokeStyle = healthInk;
+        ctx!.globalAlpha = !focus || emphasis ? .94 : .35;
+        ctx!.lineWidth = 1.7;
+        ctx!.setLineDash(audit.healthStatus === 'RETIRE_CANDIDATE' ? [3, 3] : []);
+        ctx!.beginPath();
+        ctx!.arc(at.x, at.y, radius + 8, 0, Math.PI * 2);
+        ctx!.stroke();
+      }
+      if (!emphasis && (focus || !['skill', 'skill_discovery'].includes(star.node.kind))) continue;
       ctx!.font = '13px system-ui';
       const label = star.node.label.slice(0, 26);
       const length = ctx!.measureText(label).width;
@@ -185,7 +199,14 @@ export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationN
   };
   const move = (event: PointerEvent) => {
     const p = mouse(event);
-    if (!held) { hover = nearby(p); canvas.dataset.hover = hover ? 'true' : 'false'; return; }
+    if (!held) {
+      hover = nearby(p);
+      const link = !hover && links.find(item => item.edge.kind === 'SKILL_TRIGGER_OVERLAP' && nearEdge(p, item));
+      canvas.dataset.hover = hover || link ? 'true' : 'false';
+      linkHint?.(link && link.edge.similarity !== undefined
+        ? ['触发重叠 ' + Math.round(link.edge.similarity * 100) + '%', ...(link.edge.keywords ?? [])].join(' / ') : '');
+      return;
+    }
     held.moved ||= Math.hypot(held.origin.x - p.x, held.origin.y - p.y) > 4;
     if (!held.moved) return;
     if (held.star) {
@@ -203,7 +224,7 @@ export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationN
     }
     held = undefined;
   };
-  const leave = () => { hover = undefined; };
+  const leave = () => { hover = undefined; linkHint?.(''); };
   const cancel = () => { held = undefined; };
   const wheel = (event: WheelEvent) => {
     event.preventDefault();
@@ -221,6 +242,7 @@ export function mountStarCanvas(canvas: HTMLCanvasElement, nodes: ConstellationN
   return () => {
     cancelAnimationFrame(frame);
     resize.disconnect();
+    linkHint?.('');
     canvas.removeEventListener('pointerdown', down);
     canvas.removeEventListener('pointermove', move);
     canvas.removeEventListener('pointerup', up);

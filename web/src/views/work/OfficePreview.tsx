@@ -159,6 +159,98 @@ function ImageBody({ preview, url }: { preview: ImagePreview; url: string }) {
   );
 }
 
+function RowControls({ start, count = 60, next, busy, change }: {
+  start: number; count?: number; next: number | null; busy: boolean; change: (start: number) => void;
+}) {
+  return <div className="doc-controls doc-extra-page">
+    <span className="doc-meta">起始行 {start}</span>
+    <button type="button" disabled={busy || start <= 1} onClick={() => change(Math.max(1, start - count))}>上一批</button>
+    <button type="button" disabled={busy || next === null} onClick={() => next !== null && change(next)}>下一批</button>
+  </div>;
+}
+
+function ArchiveBody({ preview, query, change, busy }: PreviewProps<Extract<StructuredPreview, { kind: 'archive' }>>) {
+  return <section className="doc-preview" aria-label="归档只读预览" aria-busy={busy}>
+    <div className="doc-controls doc-pdf-bar">
+      <strong>{preview.totalMembers} 个归档成员</strong>
+      {preview.memberPath && <button type="button" onClick={() => change({ ...query, memberPath: undefined })}>返回成员目录</button>}
+    </div>
+    {preview.memberPath ? <article className="doc-scroll doc-rich">
+      <h3>{preview.memberPath}</h3><pre>{preview.memberText}</pre>
+    </article> : <>
+      <RowControls start={preview.startRow} next={preview.nextRow} busy={busy} change={startRow => change({ startRow })} />
+      <div className="doc-scroll doc-extra-list">
+        {preview.members.map(member => <div className="doc-extra-row" key={member.path}>
+          <span>{member.path}{member.directory ? '/' : ''}</span>
+          <small>{member.sizeBytes.toLocaleString()} B{member.compressedBytes === null ? '' : ' / 压缩 ' + member.compressedBytes.toLocaleString() + ' B'}</small>
+          {member.readableText && <button type="button" aria-label={'读取 ' + member.path}
+            onClick={() => change({ ...query, memberPath: member.path })}>读取文本</button>}
+        </div>)}
+      </div>
+    </>}
+  </section>;
+}
+
+function DatabaseBody({ preview, query, change, busy }: PreviewProps<Extract<StructuredPreview, { kind: 'database' }>>) {
+  const choose = (sheet?: string) => change(sheet ? { sheet, startRow: 1 } : {});
+  return <section className="doc-preview" aria-label="SQLite 只读预览" aria-busy={busy}>
+    <div className="doc-controls doc-pdf-bar">
+      <strong>{preview.sheet ?? (preview.tables.length + ' 张普通数据表')}</strong>
+      {preview.sheet && <button type="button" onClick={() => choose()}>返回表清单</button>}
+    </div>
+    {preview.sheet ? <>
+      <RowControls start={preview.startRow} next={preview.nextRow} busy={busy} change={startRow => change({ ...query, startRow })} />
+      <Grid head={preview.header} rows={preview.rows} />
+    </> : <div className="doc-scroll doc-extra-list">
+      {preview.tables.map(table => <article className="doc-extra-table" key={table.name}>
+        <div className="doc-extra-row"><strong>{table.name}</strong>
+          <small>{table.lowerBound ? '至少 ' : ''}{table.rowEstimate} 行</small>
+          <button type="button" aria-label={'预览数据表 ' + table.name} onClick={() => choose(table.name)}>预览数据</button>
+        </div>
+        {table.ddl && <pre>{table.ddl}</pre>}
+      </article>)}
+    </div>}
+    <p className="doc-meta doc-extra-note">基于主数据库文件字节的只读快照。未合并日志中的后续事务。</p>
+  </section>;
+}
+
+function ExtraBody({ preview, query, change, busy }: PreviewProps<Exclude<StructuredPreview,
+  TablePreview | WordPreview | PresentationPreview | PdfPreview | ImagePreview>>) {
+  if (preview.kind === 'archive') return <ArchiveBody preview={preview} query={query} change={change} busy={busy} />;
+  if (preview.kind === 'database') return <DatabaseBody preview={preview} query={query} change={change} busy={busy} />;
+  if (preview.kind === 'ebook') return <section className="doc-preview" aria-label="EPUB 章节预览" aria-busy={busy}>
+    <Pages page={query.startPage ?? 1} total={preview.totalPages} busy={busy} setPage={page => change(pageQuery(page))} />
+    <article className="doc-scroll doc-rich">
+      {preview.pages.map(page => <section key={page.page}><h3>{page.title || ('第 ' + page.page + ' 章')}</h3>
+        <pre>{page.text}</pre></section>)}
+    </article>
+  </section>;
+  if (preview.kind === 'media') {
+    const labels: Record<string, string> = { width: '宽度', height: '高度', colorMode: '色彩模式',
+      durationSeconds: '时长（秒）', sampleRateHz: '采样率（Hz）', channels: '声道', dpi: 'DPI', durationEstimated: '估算时长' };
+    return <article className="doc-scroll doc-rich">
+      <h3>{preview.format.toUpperCase()} 元信息</h3>
+      {Object.entries(preview.properties).length ? <dl className="doc-info">
+        {Object.entries(preview.properties).map(([key, value]) => <div key={key}><dt>{labels[key] ?? key}</dt>
+          <dd>{typeof value === 'boolean' ? (value ? '是' : '否') : Array.isArray(value) ? value.join(' × ') : value}</dd>
+        </div>)}
+      </dl> : <p>容器头未提供可读取的时长或尺寸。</p>}
+    </article>;
+  }
+  if (preview.kind === 'email') return <article className="doc-scroll doc-rich">
+    <dl className="doc-info">
+      {Object.entries(preview.headers).map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{value || '—'}</dd></div>)}
+    </dl>
+    <pre>{preview.text}</pre>
+    {!!preview.attachments.length && <><h3>附件清单</h3><ul>{preview.attachments.map((file, index) => <li key={index}>
+      {file.name} {file.sizeBytes === null ? '' : file.sizeBytes.toLocaleString() + ' B'}
+    </li>)}</ul></>}
+  </article>;
+  return <article className="doc-scroll doc-rich" aria-label={preview.kind === 'rich_text' ? '富文本预览' : '旧版 Office 指引'}>
+    <pre>{preview.text}</pre>
+  </article>;
+}
+
 export default function OfficePreview({ preview, query, change, busy, workspaceId }: PreviewProps<StructuredPreview> & { workspaceId: string }) {
   switch (preview.kind) {
     case 'word': return <WordBody preview={preview} />;
@@ -166,5 +258,6 @@ export default function OfficePreview({ preview, query, change, busy, workspaceI
     case 'presentation': return <PresentationBody preview={preview} query={query} change={change} busy={busy} />;
     case 'pdf': return <PdfBody preview={preview} query={query} change={change} busy={busy} url={workspaceFileUrl(workspaceId, preview)} />;
     case 'image': return <ImageBody preview={preview} url={workspaceFileUrl(workspaceId, preview)} />;
+    default: return <ExtraBody preview={preview} query={query} change={change} busy={busy} />;
   }
 }

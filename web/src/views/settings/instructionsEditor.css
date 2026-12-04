@@ -1,0 +1,39 @@
+.instructions-dialog {
+  box-sizing: border-box;
+  width: min(710px, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  padding: clamp(14px, 3vw, 25px);
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-size: 14px;
+}
+.instructions-dialog::backdrop { background: rgb(10 12 18 / 58%); }
+.instructions-dialog header, .instructions-stats, .instructions-save, .instructions-scopes {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.instructions-dialog header { justify-content: space-between; align-items: flex-start; flex-wrap: nowrap; }
+.instructions-dialog header h2 { margin: 0; font-size: 20px; }
+.instructions-dialog p { color: var(--text-secondary); margin: 8px 0 14px; }
+.instructions-scopes button[aria-selected="true"] { border-color: currentColor; }
+.instructions-draft { display: grid; gap: 8px; margin-block: 14px 8px; }
+.instructions-draft textarea {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  height: min(42dvh, 330px);
+  resize: vertical;
+  padding: 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-base);
+  color: var(--text-primary);
+  font: 14px/1.6 ui-monospace, monospace;
+}
+.instructions-stats { color: var(--text-secondary); }
+.instructions-workspace { overflow-wrap: anywhere; }
+.instructions-save { margin-top: 12px; justify-content: flex-end; }

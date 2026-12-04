@@ -48,7 +48,7 @@ def _read_fields(tail):
         if suffix == ['files', 'read']:
             return {'path', 'maxBytes'}
         if suffix == ['files', 'preview']:
-            return {'path', 'sheet', 'startRow', 'rowCount', 'startPage', 'endPage'}
+            return {'path', 'sheet', 'startRow', 'rowCount', 'startPage', 'endPage', 'memberPath'}
         if suffix == ['files', 'raw']:
             return {'path', 'sha256'}
         if suffix == ['git', 'diff']:
@@ -61,6 +61,8 @@ def _read_fields(tail):
             return {'status','category','scope'}
         if suffix == ['constellation']:
             return {'conversationId','summary'}
+        if suffix == ['skills','audit']:
+            return {'threshold'}
     if tail == ['browser', 'tabs']:
         return {'instanceId'}
     return set()
@@ -71,6 +73,8 @@ def read(service,tail,raw_query=''):
     params = {key: field[0] for key, field in values.items()}
     if tail==['state']:
         return service.state()
+    if tail == ['instructions', 'global']:
+        return service.instructions.read()
     if len(tail)==2 and tail[0]=='conversations':
         return service.conversation(tail[1])
     if len(tail)==3 and tail[0]=='conversations' and tail[2]=='summary':
@@ -111,6 +115,15 @@ def read(service,tail,raw_query=''):
     if len(tail)>=3 and tail[0]=='workspaces':
         wid=tail[1]
         workspace=service.workspaces.get(wid)
+        if tail[2:] == ['instructions']:
+            return service.instructions.read(wid)
+        if tail[2:] == ['skills','audit']:
+            from .agent_skill_audit import DEFAULT_THRESHOLD, read_skill_audit
+            try:
+                threshold = float(params.get('threshold', DEFAULT_THRESHOLD))
+            except ValueError:
+                raise ApiError('INVALID_QUERY', '触发重叠阈值须为数值。') from None
+            return read_skill_audit(service, workspace, threshold=threshold)
         if tail[2:] == ['constellation']:
             from .agent_constellation import read_constellation
             with memory_errors():
@@ -126,7 +139,7 @@ def read(service,tail,raw_query=''):
             integer = WorkbenchHandler._integer
             return read_preview(service.workspaces, wid, params.get('path',''), sheet=params.get('sheet'),
                 start_row=integer(values,'startRow',1,1,1_048_576),row_count=integer(values,'rowCount',60,1,60),
-                start_page=integer(values,'startPage',1,1,100_000),
+                start_page=integer(values,'startPage',1,1,100_000), member_path=params.get('memberPath'),
                 end_page=integer(values,'endPage',1,1,100_000) if 'endPage' in values else None)
         if tail[2:]==['files','raw']:
             meta, data=service.workspaces.read_material(wid, 'workspace', params.get('path',''),

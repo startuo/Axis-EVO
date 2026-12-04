@@ -19,7 +19,7 @@ from .agent_workspace import MAX_FILE_BYTES, relative_path, fail
 from .agent_project import overview, update_plan, changes
 from .agent_documents import read_document
 from .agent_document_writer import write_document
-from .agent_workspace import DOCUMENT_SUFFIXES, TEXT_SUFFIXES
+from .agent_workspace import DOCUMENT_SUFFIXES, EXTRA_DOCUMENT_SUFFIXES, LEGACY_DOCUMENT_SUFFIXES, TEXT_SUFFIXES
 from .agent_execution import validate_argv, encode_stdin
 from .agent_skill_gate import _path_key
 from .agent_memory import MEMORY_TOOLS, memory_enabled, memory_errors
@@ -62,8 +62,8 @@ CATALOG = sorted([
         {'path':TEXT,'sourceId':TEXT,'startChar':{'type':'integer','minimum':0},
          'startLine':{'type':'integer','minimum':1},'endLine':{'type':'integer','minimum':2},
          'maxChars':{'type':'integer','minimum':1,'maximum':24000},'expectedSha256':TEXT},['path']),
-    _function('read_document','读取授权来源中的 PDF、DOCX、XLSX、PPTX 或 TSV/CSV。PDF/PPTX 的起止页包含边界；表格可指定工作表和起始行。返回 SHA-256 与截断标志。',
-        {'path':TEXT,'sourceId':TEXT,'sheet':TEXT,'startPage':LINE,'endPage':LINE,'startRow':LINE,
+    _function('read_document','只读预览授权来源中的办公文档、表格、归档、EPUB、RTF、EML、SQLite 与媒体元信息。归档可用 memberPath 抽读单个普通文本成员；SQLite 用 sheet 选表，不接受 SQL。页码包含起止边界。',
+        {'path':TEXT,'sourceId':TEXT,'sheet':TEXT,'memberPath':TEXT,'startPage':LINE,'endPage':LINE,'startRow':LINE,
          'rowCount':{'type':'integer','minimum':1,'maximum':60},
          'maxChars':{'type':'integer','minimum':1,'maximum':24000}},['path']),
     _function('write_document','在授权工作区保存 PDF、DOCX、XLSX 或 PPTX。新文件 expectedSha256 为 null；覆盖须提供 read_document 返回的原字节摘要。',
@@ -347,7 +347,7 @@ class AgentTools:
         if name=='list_files':
             prefix=directory_path(args['pathPrefix'].removesuffix('/'))+'/' if args.get('pathPrefix') else ''
             listing=self.workspaces.files(wid,args.get('sourceId','workspace'),
-                suffixes=TEXT_SUFFIXES | DOCUMENT_SUFFIXES)
+                suffixes=TEXT_SUFFIXES | DOCUMENT_SUFFIXES | EXTRA_DOCUMENT_SUFFIXES | LEGACY_DOCUMENT_SUFFIXES)
             files=[row for row in listing['files'] if row['path'].startswith(prefix)]
             offset=args.get('offset',0)
             if offset>len(files):
@@ -365,7 +365,8 @@ class AgentTools:
         if name=='read_document':
             return read_document(self.workspaces,wid,args['path'],source=args.get('sourceId','workspace'),
                 sheet=args.get('sheet'), start_page=args.get('startPage',1), end_page=args.get('endPage'),
-                start_row=args.get('startRow',1), row_count=args.get('rowCount',60), max_chars=args.get('maxChars',8000))
+                start_row=args.get('startRow',1), row_count=args.get('rowCount',60), max_chars=args.get('maxChars',8000),
+                member_path=args.get('memberPath'))
         if name=='write_document':
             return write_document(self.service,turn,call_id,args)
         if name in TEXT_EDITS:

@@ -25,10 +25,31 @@ _LEGACY_VERSIONS = {
     '0.1.0 Preview M9.5': (0, 1, 0, 95),
     '0.1.0 Preview M10': (0, 1, 0, 100),
     '0.1.0 Preview M10.1': (0, 1, 0, 101),
-    RELEASE['version']: tuple(RELEASE['versionTuple']),
+    '0.1.0 Preview M11': (0, 1, 0, 110),
+    '0.1.0 Preview M12': (0, 1, 0, 120),
 }
-_INSTALLER = re.compile(r'Axis-Evo-[0-9]+\.[0-9]+\.[0-9]+-Preview-M[0-9]+(?:\.[0-9]+)?-Setup\.exe\Z')
-_VERSION = re.compile(r'[0-9]+\.[0-9]+\.[0-9]+ Preview M[0-9]+(?:\.[0-9]+)?\Z')
+_NUMBER = r'(?:0|[1-9][0-9]{0,4})'
+_BASE = rf'({_NUMBER})\.({_NUMBER})\.({_NUMBER})'
+_VERSION = re.compile(rf'{_BASE}(?: Preview M[0-9]+(?:\.[0-9]+)?| Preview ({_NUMBER})|-preview\.({_NUMBER}))?\Z')
+_INSTALLER = re.compile(
+    rf'Axis-Evo-{_BASE}(?:-Preview-M[0-9]+(?:\.[0-9]+)?|-Preview-{_NUMBER}|-preview\.{_NUMBER})?-Setup\.exe\Z')
+_FINAL = 65535
+
+
+def _version_tuple(value):
+    if not isinstance(value, str) or not (match := _VERSION.fullmatch(value)):
+        return None
+    if value in _LEGACY_VERSIONS:
+        return _LEGACY_VERSIONS[value]
+    if ' Preview M' in value:
+        return None
+    base = tuple(map(int, match.groups()[:3]))
+    serial = match[4] or match[5]
+    if any(part > _FINAL for part in base) or serial is not None and not 1 <= int(serial) < _FINAL:
+        return None
+    return (*base, _FINAL if serial is None else int(serial))
+
+
 _HASH = re.compile(r'[a-f0-9]{64}\Z')
 _FIELDS = {'version','versionTuple','channel','installerName','installerUrl','sha256','sizeBytes',
     'minMemorySchemaVersion','releaseNotes','publishedAt'}
@@ -92,6 +113,7 @@ def _manifest(raw):
                  value['channel'] == RELEASE['channel'] and _HASH.fullmatch(value['sha256']) and
                  type(value['versionTuple']) is list and len(value['versionTuple']) == 4 and
                  all(type(part) is int and 0 <= part <= 65535 for part in value['versionTuple']) and
+                 tuple(value['versionTuple']) == _version_tuple(value['version']) and
                  type(value['sizeBytes']) is int and 0 < value['sizeBytes'] <= MAX_INSTALLER_BYTES and
                  type(value['minMemorySchemaVersion']) is int and 1 <= value['minMemorySchemaVersion'] <= 65535 and
                  len(value['releaseNotes']) <= 8192 and len(value['publishedAt']) <= 40)
@@ -151,7 +173,9 @@ class DesktopUpdater:
         self.state = _checked(Path(state).absolute())
         self.updates = self.state / 'updates'
         self.signal = launch_update
-        self.installed_version = installed_version if installed_version in _LEGACY_VERSIONS else RELEASE['version']
+        installed_tuple = _version_tuple(installed_version)
+        self.installed_version = installed_version if installed_tuple is not None else RELEASE['version']
+        self.installed_tuple = installed_tuple or tuple(RELEASE['versionTuple'])
         self.feed_dir = None
         self.feed_url = RELEASES + 'latest/download/latest.json'
         self.local_origin = None
@@ -205,7 +229,7 @@ class DesktopUpdater:
             raise _fault('FETCH_FAILED','无法读取更新源或安装包。',502) from error
 
     def status(self):
-        return {'enabled':True,'currentVersion':self.installed_version,'currentVersionTuple':list(_LEGACY_VERSIONS[self.installed_version]),
+        return {'enabled':True,'currentVersion':self.installed_version,'currentVersionTuple':list(self.installed_tuple),
                 'available':self.offer is not None,'downloaded':self.downloaded,'pending':self.pending,
                 'release':({key:self.offer[key] for key in ('version','sizeBytes','releaseNotes','publishedAt')}
                            if self.offer else None)}
@@ -221,7 +245,7 @@ class DesktopUpdater:
                     offer = _manifest(stream.read(_MAX_FEED_BYTES + 1))
                 if not self.feed_dir:
                     self._validate_url(offer['installerUrl'],offer['installerName'])
-                if tuple(offer['versionTuple']) > _LEGACY_VERSIONS[self.installed_version]:
+                if tuple(offer['versionTuple']) > self.installed_tuple:
                     self.offer = offer
                 return self.status()
             if not self.offer:

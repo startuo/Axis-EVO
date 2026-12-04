@@ -289,9 +289,20 @@ export class HttpAxisClient implements AxisClient {
         const suffix = method === 'fs.list' ? 'files' : 'files/read';
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/${suffix}`, params, ['path', 'maxBytes']));
       }
+      case 'instructions.read': case 'instructions.save': {
+        const path = params.workspaceId
+          ? workspaceRoute(text(params.workspaceId)) + '/instructions' : AGENT + '/instructions/global';
+        if (method === 'instructions.read') return this.get(path);
+        const csrf = await this.authenticate();
+        return this.send(path, { 'X-Axis-CSRF': csrf }, {
+          content: params.content, expectedSha256: params.expectedSha256,
+        }, 'PUT');
+      }
+      case 'skill.audit':
+        return this.get(withQuery(workspaceRoute(text(params.workspaceId)) + '/skills/audit', params, ['threshold']));
       case 'fs.preview':
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/files/preview`, params,
-          ['path', 'sheet', 'startRow', 'startPage', 'endPage']));
+          ['path', 'sheet', 'startRow', 'rowCount', 'startPage', 'endPage', 'memberPath']));
       case 'fs.search':
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/files/search`, params, ['q']));
       case 'git.status': case 'git.diff': case 'git.branch': case 'git.compare': case 'git.log': {
@@ -709,11 +720,11 @@ export class HttpAxisClient implements AxisClient {
     return this.send(path, { 'X-Axis-CSRF': csrf }, data);
   }
 
-  private async send(path: string, headers: Record<string, string>, data?: RecordValue): Promise<RecordValue> {
+  private async send(path: string, headers: Record<string, string>, data?: RecordValue, method = data === undefined ? 'GET' : 'POST'): Promise<RecordValue> {
     let response: Response;
     try {
       response = await this.fetcher(path, {
-        method: data === undefined ? 'GET' : 'POST', credentials: 'same-origin', redirect: 'error', cache: 'no-store',
+        method, credentials: 'same-origin', redirect: 'error', cache: 'no-store',
         headers: { Accept: 'application/json', ...headers, ...(data === undefined ? {} : { 'Content-Type': 'application/json' }) },
         ...(data === undefined ? {} : { body: JSON.stringify(data) }),
       });

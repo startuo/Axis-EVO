@@ -4,9 +4,11 @@ from datetime import datetime, timezone
 from difflib import unified_diff
 import re
 
+from .agent_skill_audit import read_skill_audit
+from .agent_experience import tool_incidents
 from .agent_skill_gate import SUCCESS
 from .agent_skill_triage import token_count
-from .agent_store import _path_key, digest
+from .agent_store import digest
 from .memory.redaction import MemoryFault, redact_for_export
 from .schemas import ApiError
 
@@ -68,6 +70,30 @@ def _cycles(service, wid, skills):
 def _turn_skill_uses(store, wid, turn_id):
     return {row['payload']['skillId']:row['payload']['version']
         for row in store.records('skill_use', workspace_id=wid, parent_id=turn_id, limit=100)}
+
+
+def _audit_sources(service, wid, skills, audited, suppressed):
+    eligible = {sid for sid, skill in skills.items() if not skill.get('archived')
+                and sid in audited and audited[sid]['healthStatus'] != 'LEAN'}
+    if not eligible:
+        return {}
+    matches, checked = defaultdict(list), {}
+    for use in reversed(service.store.records('skill_use', workspace_id=wid, limit=256)):
+        sid, tid = use['payload']['skillId'], use['parentId']
+        if sid not in eligible or len(matches[sid]) >= 4 or use['payload']['version'] != skills[sid]['version']:
+            continue
+        if tid not in checked:
+            row = service.store.get(tid, 'turn')
+            checked[tid] = None
+            if not row['payload'].get('evaluation') and service._status(tid) in SUCCESS:
+                task = service.turn(tid)
+                if any(artifact.get('verified') for artifact in task['artifacts']) and not any(
+                        not incident['recoveredAdmission'] for incident in tool_incidents(task)):
+                    label = _text(task['prompt'].splitlines()[0], suppressed, 80) or '已核对任务'
+                    checked[tid] = {'turnId':tid,'label':label}
+        if checked[tid] and checked[tid] not in matches[sid]:
+            matches[sid].append(checked[tid])
+    return matches
 
 
 def _version_id(skill_id, version):
@@ -139,25 +165,30 @@ def read_constellation(service, workspace, params):
     def add_edge(kind, source, target, action=None):
         edges[kind,source,target] = {'kind':kind,'source':source,'target':target,'action':action}
 
-    known = {(row['source']['sourceId'],_path_key(row['source']['path'])) for row in skill_rows.values()}
-    discovery = service.tools.find_skills(wid,'',limit=100,known=skill_rows.values())
-    result['discoveryTruncated'] = discovery['truncated']
-    for material in discovery['discovered']:
-        source, path = material['sourceId'],material['path']
-        if (source,_path_key(path)) in known:
+    audit = read_skill_audit(service, workspace, imported=skill_rows.values())
+    result['discoveryTruncated'] = audit['truncated']
+    audited = {row['id']:{key:row[key] for key in (
+        'healthStatus','tokenCount','scaffoldingRatio','hardRuleCount','hardRuleDensity','conflict')}
+        for row in audit['skills']}
+    sources_for_audit = _audit_sources(service, wid, skill_rows, audited, suppressed)
+    for material in audit['skills']:
+        if material['imported']:
             continue
+        source, path = material['sourceId'],material['path']
         label = _text(path,suppressed,140)
         if not label or '[已隐藏]' in label or _text(path,suppressed,len(path)) != path:
             continue
-        node_id = 'discovered_' + digest([source,path])[:32]
-        nodes[node_id] = {'id':node_id,'kind':'skill_discovery','label':label,'sourceId':source,'path':path}
+        node_id = material['id']
+        nodes[node_id] = {'id':node_id,'kind':'skill_discovery','label':label,'sourceId':source,'path':path,
+                          'audit':audited[node_id]}
         stats['skills'] += 1
 
     for sid,skill in skill_rows.items():
         related = by_skill[sid]
         chain = _skill_versions(service,wid,skill,by_cycle,suppressed,add_edge)
         nodes[sid] = {'id':sid,'kind':'skill','label':_text(skill['name'],suppressed,140),
-            'skillId':sid,'version':skill['version'],'archived':bool(skill.get('archived')),
+            'skillId':sid,'version':skill['version'],'archived':bool(skill.get('archived')),'audit':audited.get(sid),
+            'auditSources':sources_for_audit.get(sid, []),
             'retireRecommended':any(cycle['retireRecommended'] for cycle in related),
             'tokenDelta':sum(cycle['tokens']['afterTokens']-cycle['tokens']['beforeTokens']
                 for cycle in related if cycle['status']=='ADOPTED' and cycle['tokens'])}
@@ -201,6 +232,11 @@ def read_constellation(service, workspace, params):
             add_edge('EVIDENCE_BACKS_MEMORY',ref['id'],mid)
             if nodes[ref['id']]['skillId']:
                 add_edge('PITFALL_TRIGGERS_SKILL',mid,skill_id)
+    for pair in audit['overlapPairs']:
+        source, target = pair['source'], pair['target']
+        edges['SKILL_TRIGGER_OVERLAP',source,target] = {
+            'kind':'SKILL_TRIGGER_OVERLAP','source':source,'target':target,'action':None,
+            'similarity':pair['similarity'],'keywords':[_text(word,suppressed,48) for word in pair['keywords']]}
     result['nodes'] = list(nodes.values())
     result['edges'] = [edge for edge in edges.values() if edge['source'] in nodes and edge['target'] in nodes]
     return result
