@@ -10,8 +10,8 @@ from axis_evo.process_limits import managed_popen, terminate_tree, close_process
 from .process_environment import child_environment
 from .conversation_replies import (_request, _canonical, produce_reply, interrupt,
     commit_reply_candidate, MAX_FACT_BYTES)
+from .agent_model_worker_authority import CONFIG_FIELDS, worker_authority, worker_config
 from .provider_store import ProviderStore
-from .runtime_config import RuntimeConfig, parse_local_gateways, parse_provider_routes
 from .schemas import no_redirected_parents, strict_json
 
 
@@ -23,21 +23,15 @@ def supervise_reply(service, request_id, worker_id):
     finally:
         c.close()
     config = providers.config
-    ref = profile['credentialRef']
-    env_name = config.credentials[ref]
     # Only selected network authority, no project roots, TaskSpec, Skill or Core DB.
-    descriptor = {'schema_version': 1, 'data_dir': str(config.data_dir),
-        'credentials': {ref: env_name}, 'endpoints': list(config.endpoints),
-        'local_gateways': [{'endpoint': g.endpoint, 'model_ids': list(g.model_ids)} for g in config.local_gateways],
-        'provider_routes': [r.to_dict() for r in config.provider_routes]}
+    authority, credential_env = worker_authority(providers, profile, request_id)
+    descriptor = {'schema_version': 1, **authority}
     path = config.data_dir/(request_id + '-reply-worker.json')
     no_redirected_parents(path)
     root = Path(__file__).resolve().parent.parent
     env = child_environment()
     env['PYTHONPATH'] = str(root/'src') + os.pathsep + str(root)
-    secret = os.environ.get(env_name)
-    if secret:
-        env[env_name] = secret
+    env.update(credential_env)
     process = None
     reader = None
     candidate = bytearray()
@@ -103,10 +97,9 @@ def run_reply_worker(descriptor_path, request_id, worker_id):
     no_redirected_parents(path)
     with path.open('rb') as stream:
         value = strict_json(stream.read(64 * 1024 + 1))
-    if value.keys() != {'schema_version', 'data_dir', 'credentials', 'endpoints', 'local_gateways', 'provider_routes'} or type(value['schema_version']) is not int or value['schema_version'] != 1:
+    if value.keys() != CONFIG_FIELDS | {'schema_version'} or type(value['schema_version']) is not int or value['schema_version'] != 1:
         raise ValueError('Invalid reply worker descriptor')
-    config = RuntimeConfig(Path(value['data_dir']), (), value['credentials'], tuple(value['endpoints']),
-        parse_local_gateways(value['local_gateways']), parse_provider_routes(value['provider_routes'], tuple(value['endpoints'])))
+    config = worker_config(value)
     if path.parent != config.data_dir or path.name != request_id + '-reply-worker.json':
         raise ValueError('Unbound reply worker descriptor')
     def emit_candidate(value):

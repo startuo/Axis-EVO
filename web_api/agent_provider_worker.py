@@ -13,19 +13,18 @@ from axis_evo.planning_adapter import PlanningTransportError
 from .agent_metrics import usage
 from .agent_store import canonical
 from .agent_provider import AgentProvider, MAX_RESPONSE_BYTES
+from .agent_model_worker_authority import worker_authority, worker_config
 from .schemas import strict_json, no_redirected_parents
 
 
 def complete_isolated(providers, profile, messages, tools, cancelled, *, cache_key=None):
     """A killed/late model reply is never dispatched to a tool. No retries."""
     config=providers.config
-    env_name=config.credentials[profile['credentialRef']]
-    ref=profile['credentialRef']
     attempt='agent_'+uuid4().hex
-    descriptor={'data_dir':str(config.data_dir),'credentials':{ref:env_name},
-        'endpoints':list(config.endpoints),'local_gateways':[{'endpoint':g.endpoint,'model_ids':list(g.model_ids)} for g in config.local_gateways],
-        'provider_routes':[r.to_dict() for r in config.provider_routes],
-        'profile':profile,'messages':messages,'tools':tools,'attempt':attempt}
+    authority, credential_env = worker_authority(providers, profile, attempt)
+    descriptor = {
+        **authority, 'profile': profile, 'messages': messages, 'tools': tools, 'attempt': attempt,
+    }
     if cache_key is not None:
         descriptor['cache_key'] = cache_key
     path=config.data_dir/(attempt+'-model.json')
@@ -33,8 +32,7 @@ def complete_isolated(providers, profile, messages, tools, cancelled, *, cache_k
     root=Path(__file__).resolve().parent.parent
     env=child_environment()
     env['PYTHONPATH']=str(root/'src')+os.pathsep+str(root)
-    if os.environ.get(env_name):
-        env[env_name]=os.environ[env_name]
+    env.update(credential_env)
     process=None
     reader=None
     result=bytearray()
@@ -88,14 +86,12 @@ def complete_isolated(providers, profile, messages, tools, cancelled, *, cache_k
 
 
 def main(path):
-    from .runtime_config import RuntimeConfig, parse_local_gateways, parse_provider_routes
     from .provider_store import ProviderStore
     path=Path(path).absolute()
     no_redirected_parents(path)
     with path.open('rb') as stream:
         value=strict_json(stream.read(512*1024+1),512*1024)
-    config=RuntimeConfig(Path(value['data_dir']),(),value['credentials'],tuple(value['endpoints']),
-        parse_local_gateways(value['local_gateways']),parse_provider_routes(value['provider_routes'],tuple(value['endpoints'])))
+    config = worker_config(value)
     if path.parent!=config.data_dir or path.name!=value['attempt']+'-model.json':
         raise ValueError('Unbound model descriptor')
     try:
