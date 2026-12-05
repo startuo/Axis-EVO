@@ -4,7 +4,7 @@ import socket
 import threading
 import time
 
-from .app import WorkbenchHandler, WorkbenchServer
+from .workbench_http import WorkbenchHandler, WorkbenchServer, query_fields
 from .runtime_auth import RuntimeSessions, SESSION_COOKIE, SESSION_TTL_SECONDS
 from .schemas import ApiError, strict_json
 
@@ -197,10 +197,10 @@ class RuntimeHandler(WorkbenchHandler):
             self._authenticated()
             if tail == ['updates']:
                 from .agent_http import read_update
-                self._query(query,set())
+                query_fields(query,set())
                 return read_update(self.server.desktop_updater)
             return read(self.server.agent, tail, query)
-        self._query(query, set())
+        query_fields(query, set())
         if path == "/api/runtime/capabilities":
             authenticated = False
             try:
@@ -330,7 +330,7 @@ class RuntimeHandler(WorkbenchHandler):
         write_slot = False
         try:
             path, query = self._request_boundary()
-            self._query(query, set())
+            query_fields(query, set())
             agent = self._agent_tail(path)
             if not path.startswith("/api/runtime/") and agent is None:
                 return self._unsupported_method()

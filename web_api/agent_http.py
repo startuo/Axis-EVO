@@ -1,10 +1,10 @@
 """Agent routes run behind Runtime's existing Origin/session/CSRF boundary."""
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from .app import WorkbenchHandler
 from .agent_documents import MAX_DOCUMENT_BYTES, RAW_MIME, checked_raw_type, read_preview
 from .agent_memory import memory_errors
 from .schemas import ApiError
+from .workbench_http import query_fields, query_integer
 
 
 @dataclass(frozen=True)
@@ -69,7 +69,7 @@ def _read_fields(tail):
 
 
 def read(service,tail,raw_query=''):
-    values = WorkbenchHandler._query(raw_query, _read_fields(tail))
+    values = query_fields(raw_query, _read_fields(tail))
     params = {key: field[0] for key, field in values.items()}
     if tail==['state']:
         return service.state()
@@ -78,7 +78,7 @@ def read(service,tail,raw_query=''):
     if len(tail)==2 and tail[0]=='conversations':
         return service.conversation(tail[1])
     if len(tail)==3 and tail[0]=='conversations' and tail[2]=='summary':
-        cursor = WorkbenchHandler._integer(values, 'sinceSeq', 0, 0, 999_999_999)
+        cursor = query_integer(values, 'sinceSeq', 0, 0, 999_999_999)
         return service.conversation_summary(tail[1], cursor)
     if len(tail)==3 and tail[0]=='conversations' and tail[2]=='outputs':
         return service.conversation_outputs(tail[1])
@@ -136,11 +136,10 @@ def read(service,tail,raw_query=''):
         if tail[2:] in (['files','preview'], ['files','raw']) and workspace.get('internalEvaluation'):
             raise ApiError('AGENT_RECORD_MISSING','工程记录不存在。',404)
         if tail[2:]==['files','preview']:
-            integer = WorkbenchHandler._integer
             return read_preview(service.workspaces, wid, params.get('path',''), sheet=params.get('sheet'),
-                start_row=integer(values,'startRow',1,1,1_048_576),row_count=integer(values,'rowCount',60,1,60),
-                start_page=integer(values,'startPage',1,1,100_000), member_path=params.get('memberPath'),
-                end_page=integer(values,'endPage',1,1,100_000) if 'endPage' in values else None)
+                start_row=query_integer(values,'startRow',1,1,1_048_576),row_count=query_integer(values,'rowCount',60,1,60),
+                start_page=query_integer(values,'startPage',1,1,100_000), member_path=params.get('memberPath'),
+                end_page=query_integer(values,'endPage',1,1,100_000) if 'endPage' in values else None)
         if tail[2:]==['files','raw']:
             meta, data=service.workspaces.read_material(wid, 'workspace', params.get('path',''),
                 suffixes=RAW_MIME, limit=MAX_DOCUMENT_BYTES)
@@ -173,7 +172,7 @@ def read(service,tail,raw_query=''):
             return {'paths':matches[:15], 'truncated':index['truncated'] or len(matches)>15}
         if tail[2:]==['files','read']:
             from .agent_project import preview_file
-            maximum = WorkbenchHandler._integer(values, 'maxBytes', 262_144, 1, 2_000_000)
+            maximum = query_integer(values, 'maxBytes', 262_144, 1, 2_000_000)
             return preview_file(service.workspaces, wid, params.get('path', ''), maximum)
         if len(tail) == 4 and tail[2] == 'git' and tail[3] in ('status', 'diff', 'branch', 'compare', 'log'):
             from .agent_git import user_git
@@ -182,7 +181,7 @@ def read(service,tail,raw_query=''):
                     raise ApiError('INVALID_QUERY', '暂存区参数需为 true 或 false。')
                 params['staged'] = params['staged'] == 'true'
             if tail[3] == 'log':
-                params['limit'] = WorkbenchHandler._integer(values, 'limit', 20, 1, 100)
+                params['limit'] = query_integer(values, 'limit', 20, 1, 100)
             return user_git(service, wid, tail[3], params)
         if tail[2:]==['execution']:
             return {'policy':service.execution.public_policy(wid),'environment':service.execution.runner.status()}
