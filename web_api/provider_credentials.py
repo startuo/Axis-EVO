@@ -5,6 +5,7 @@ flexible_providers=False) and DSH-style free multi-provider API key storage,
 rotation, and removal (when flexible_providers=True) without ever persisting
 plaintext secrets to SQLite or JSON.
 """
+from contextlib import suppress
 import ctypes
 from ctypes import wintypes
 from dataclasses import replace
@@ -15,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import re
+from tempfile import NamedTemporaryFile
 import threading
 from uuid import uuid4
 
@@ -224,17 +226,31 @@ class BackendCredentials:
                     os.environ[env] = secret
                     self._owned_user_envs[env] = secret
 
-    def _persist_index(self):
-        self._index_path.parent.mkdir(parents=True, exist_ok=True)
+    def _persist_index(self, refs):
         payload = {
             alias: {
                 'label': meta.get('label', alias),
                 'host': meta.get('host', ''),
                 'updatedAt': meta.get('updatedAt', ''),
             }
-            for alias, meta in self._user_refs.items()
+            for alias, meta in refs.items()
         }
-        self._index_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding='utf-8')
+        temporary = None
+        try:
+            self._index_path.parent.mkdir(parents=True, exist_ok=True)
+            with NamedTemporaryFile('w', encoding='utf-8', dir=self._index_path.parent,
+                                    prefix='.credential-index-', delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump(payload, stream, ensure_ascii=False, indent=2)
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(self._index_path)
+        except OSError as error:
+            raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Credential metadata could not be saved.', 503) from error
+        finally:
+            if temporary is not None:
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
 
     def live_credentials(self) -> dict[str, str]:
         with _LOCK:
@@ -277,6 +293,12 @@ class BackendCredentials:
             else:
                 slug = _SLUG_RE.sub('_', (host or label or 'custom').lower()).strip('_')[:24] or 'custom'
                 target_alias = f'key_{slug}_{uuid4().hex[:8]}'
+            safe_label = public_text(label.strip(), 80) if label and label.strip() else target_alias
+            safe_host = public_text(host.strip(), 120) if host and host.strip() else ''
+            metadata = (label, host, target_alias, safe_label, safe_host)
+            known = [value, *(os.environ.get(env) for env in self.live_credentials().values())]
+            if any(secret and any(secret in item for item in metadata) for secret in known):
+                raise ApiError('SENSITIVE_INPUT', 'Credential metadata contains a configured API key.', 400)
             env = _user_env_name(target_alias)
             try:
                 self._backend.set_password(self._service, target_alias, value)
@@ -287,15 +309,13 @@ class BackendCredentials:
                 raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Credential storage could not be confirmed.', 503) from None
             os.environ[env] = value
             self._owned_user_envs[env] = value
-            safe_label = public_text(label.strip(), 80) if label and label.strip() else target_alias
-            safe_host = public_text(host.strip(), 120) if host and host.strip() else ''
             self._user_refs[target_alias] = {
                 'env': env,
                 'label': safe_label,
                 'host': safe_host,
                 'updatedAt': _now_iso(),
             }
-            self._persist_index()
+            self._persist_index(self._user_refs)
             return {
                 'credentialRef': target_alias,
                 'configured': True,
@@ -324,19 +344,25 @@ class BackendCredentials:
         if type(alias) is not str or not _ALIAS_RE.fullmatch(alias):
             raise ApiError('INVALID_CREDENTIAL_REF', 'Invalid credential reference name.', 400)
         with _LOCK:
-            meta = self._user_refs.pop(alias, None)
-            if meta is not None:
-                env = meta['env']
-                if os.environ.get(env) == self._owned_user_envs.get(env):
-                    os.environ.pop(env, None)
-                self._owned_user_envs.pop(env, None)
-                if self._backend is not None:
-                    try:
-                        self._backend.delete_password(self._service, alias)
-                    except Exception:
-                        pass
-                self._persist_index()
-            return {'credentialRef': alias, 'deleted': meta is not None}
+            meta = self._user_refs.get(alias)
+            if meta is None:
+                return {'credentialRef': alias, 'deleted': False}
+            if self._closed or self._backend is None:
+                raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Secure credential storage is unavailable.', 503)
+            try:
+                if self._backend.get_password(self._service, alias) is not None:
+                    self._backend.delete_password(self._service, alias)
+                if self._backend.get_password(self._service, alias) is not None:
+                    raise ValueError('Credential deletion was not confirmed')
+            except Exception as error:
+                raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Credential deletion could not be confirmed.', 503) from error
+            env = meta['env']
+            if os.environ.get(env) == self._owned_user_envs.pop(env, None):
+                os.environ.pop(env, None)
+            remaining = {ref: info for ref, info in self._user_refs.items() if ref != alias}
+            self._persist_index(remaining)
+            self._user_refs = remaining
+            return {'credentialRef': alias, 'deleted': True}
 
     def _read(self):
         if self._backend is None:
