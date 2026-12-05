@@ -113,3 +113,9 @@ def roots(c, project, kind):
     guard(c)
     return [_row(row) for row in c.execute('SELECT * FROM main.web_evolution_facts '
         'WHERE project_id=? AND kind=? ORDER BY rowid DESC LIMIT 64', (project, kind))]
+
+
+def one(values):
+    if len(values) != 1:
+        raise ValueError('Missing or ambiguous bridge fact')
+    return values[0]

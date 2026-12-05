@@ -9,7 +9,8 @@ from axis_evo.skill_card import SkillRef, SkillCard, SkillSource
 from axis_evo.skill_manager import SkillManager
 from axis_evo.skill_evidence import inspect_skill_evidence
 
-from .revision_protocol import digest, validate_draft
+from .evolution_store import one
+from .revision_protocol import exact, digest, validate_draft
 from .schemas import strict_json
 
 
@@ -18,7 +19,6 @@ class TraceSkill:
         self.s = service
 
     def create_case(self, project, body):
-        from .evolution_service import exact
         exact(body, ('sourceSkillRef', 'sourceCardSha256', 'evidenceSha256', 'sourceRunId',
                      'objective', 'profileId', 'profileRevision'))
         ref = self.s._ref(project, body['sourceSkillRef'])
@@ -48,7 +48,6 @@ class TraceSkill:
         return case
 
     def _source(self, project, case_id):
-        from .evolution_service import one
         case, _, _, card = self.s._case(project, case_id)
         source = one(self.s._children(project, case_id, 'TRACE_SOURCE'))
         if source['body'] != case['body'].get('traceSource'):
@@ -79,7 +78,6 @@ class TraceSkill:
             'sourceFactSha256': source['sha256'], 'sourceRunId': source['body']['sourceRunId']}, parent=draft_id)
 
     def approve(self, project, proposal_id, body):
-        from .evolution_service import exact
         exact(body, ('approvedCandidateSha256',))
         proposal = self.s._load(project, proposal_id, 'TRACE_CANDIDATE')
         if proposal['body']['stage'] != 'PROPOSAL' or body['approvedCandidateSha256'] != proposal['sha256']:

@@ -11,7 +11,8 @@ from axis_evo.skill_evolution_activation import (propose_skill_activation,
 from axis_evo.shadow_evaluation import _suite, _intent, create_shadow_trial
 from axis_evo.skill_trust_storage import get_shadow_trial
 
-from .revision_protocol import digest
+from .evolution_store import one
+from .revision_protocol import exact, digest
 from .schemas import ApiError
 
 MAX_WEB_PAIRED_CASES = 5
@@ -84,7 +85,6 @@ class EvolutionGovernance:
         return card
 
     def prepare_evaluation(self, project, case, body, *, start):
-        from .evolution_service import exact
         exact(body, ('candidateReceiptId',))
         card = self.candidate(project, case, body['candidateReceiptId'])
         origin, _, _, _ = self.s._case(project, case)
@@ -185,7 +185,6 @@ class EvolutionGovernance:
             parent=operation_id)
 
     def _own_proposal(self, project, case, action, field, identity):
-        from .evolution_service import one
         for op in self.s._children(project, case, 'OP_INTENT'):
             if op['body']['action'] == action:
                 results = self.s._children(project, op['id'], 'OP_RESULT')
@@ -199,7 +198,6 @@ class EvolutionGovernance:
         raise ValueError('The proposal is not part of this case')
 
     def action(self, project, case_id, action, body):
-        from .evolution_service import exact
         fields = {
             'shadow': ('candidateReceiptId', 'approvedCardSha256'),
             'promotion-proposal': ('candidateReceiptId', 'assessmentId'),

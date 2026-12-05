@@ -6,7 +6,7 @@ from axis_evo.hashing import canonical_json_bytes
 from axis_evo.planning_adapter import PlanningResponse, PlanningTransportError
 from axis_evo.skill_revision import DRAFT_FIELDS
 
-from .schemas import strict_json
+from .schemas import ApiError, strict_json
 
 REVISION_POLICY = 'bounded-skill-revision-v1'
 MAX_REQUEST_BYTES = 128 * 1024
@@ -149,3 +149,8 @@ class RevisionAdapter:
             raise PlanningTransportError('assistant_content')
         _text(response.response_text, MAX_RESPONSE_BYTES)
         return RevisionResponse(response.response_text, response.adapter_name, response.model_id)
+
+
+def exact(body, fields):
+    if type(body) is not dict or body.keys() != set(fields):
+        raise ApiError('INVALID_EVOLUTION_INPUT', 'Only the documented exact fields are accepted.')

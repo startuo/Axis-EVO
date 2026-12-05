@@ -19,9 +19,10 @@ from axis_evo.skill_evolution import (create_evolution_case, create_revision_pro
 from axis_evo.skill_revision import _case, _revision, _candidate
 
 from . import evolution_store as store
+from .evolution_store import one
 from .read_facade import _budget_and_schema, _require_bound_workspaces
 from .revision_protocol import (RevisionAdapter, build_revision_request, parse_revision,
-    validate_draft, sha256, digest, REVISION_POLICY)
+    validate_draft, sha256, digest, exact, REVISION_POLICY)
 from .schemas import ApiError, strict_json, public_identity
 
 
@@ -35,17 +36,6 @@ def boundary():
         # Core errors can contain task text; never reflect them into HTTP/logs.
         raise ApiError('EVOLUTION_REJECTED',
             'Evolution facts, authorization or the requested transition are invalid. No automatic retry is permitted.', 409) from None
-
-
-def exact(body, fields):
-    if type(body) is not dict or body.keys() != set(fields):
-        raise ApiError('INVALID_EVOLUTION_INPUT', 'Only the documented exact fields are accepted.')
-
-
-def one(values):
-    if len(values) != 1:
-        raise ValueError('Missing or ambiguous bridge fact')
-    return values[0]
 
 
 def summary(history):
@@ -108,7 +98,7 @@ class EvolutionService:
             if getattr(runtime.providers, 'initialize_storage', True):store.initialize(c)
             else:store.guard(c)
         if not worker_mode and not self._injected:
-            from .evolution_worker import EvolutionSupervisor
+            from .evolution_process import EvolutionSupervisor
             self._supervisor = EvolutionSupervisor(self)
 
     @contextmanager
