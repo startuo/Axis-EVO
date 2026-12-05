@@ -10,7 +10,7 @@ from .schemas import no_redirected_parents
 
 
 def capture(service, wid, feedback):
-    from .agent_evaluation_runner import capture_inputs
+    from .agent_evaluation_inputs import capture_inputs
     if len(service.store.records('task_experience',workspace_id=wid,limit=201))>=200:
         fail('EXPERIENCE_INPUT_LIMIT','已保留200个历史任务；本次没有自动删除或替换旧证据。',409)
     materials,sources,history,source=capture_inputs(service,wid,feedback['parentId'])

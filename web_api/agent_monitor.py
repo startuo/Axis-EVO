@@ -28,7 +28,7 @@ def monitor(service, task):
             'failedChecks':failed,'status':'REGRESSION_SIGNAL' if failed else 'NO_OBSERVED_LITERAL_REGRESSION',
             'semanticQuality':'NOT_ASSESSED','coverage':'OBSERVED_DELIVERY_PATHS_ONLY','automaticRollback':False}
         if failed and service.evolution.get_policy(wid)['mode']=='AUTO' and not any(not r['recoveredAdmission'] for r in tool_incidents(task)):
-            from .agent_evaluation_runner import capture_inputs
+            from .agent_evaluation_inputs import capture_inputs
             from .agent_evaluation_cache import harness_identity
             try:
                 materials,sources,history,_=capture_inputs(service,wid,task['id'])
