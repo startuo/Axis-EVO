@@ -1,7 +1,6 @@
 """Read the effective Skill policy from its durable authority."""
-from .agent_skill_gate import POLICY_ID
 
-
+POLICY_ID = 'agent-skill-product-gate-v4'
 MODES = ('OFF', 'OBSERVE', 'AUTO')
 POLICY_FIELDS = ('mode', 'revisionProfileId', 'revisionProfileRevision',
                  'reviewerProfileId', 'reviewerProfileRevision')

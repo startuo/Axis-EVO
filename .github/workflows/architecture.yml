@@ -1,0 +1,26 @@
+name: Architecture
+
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  architecture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check dependency direction and frozen core
+        run: python3 tools/check_architecture.py
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Check TypeScript dependencies and build Workbench
+        run: |
+          npm --prefix web ci --no-audit --no-fund
+          node tools/check_typescript_architecture.mjs
+          npm --prefix web run build

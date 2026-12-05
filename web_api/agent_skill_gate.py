@@ -10,10 +10,10 @@ from pathlib import PurePosixPath
 import re
 
 from axis_evo.hashing import canonical_json_bytes
+from .agent_evolution_policy import POLICY_ID
 from .schemas import ApiError
 
 
-POLICY_ID = 'agent-skill-product-gate-v4'
 SUCCESS = frozenset(('COMPLETED', 'SUCCEEDED', 'FINISHED', 'SUCCESS'))
 TERMINAL = SUCCESS | frozenset(('FAILED', 'UNKNOWN', 'STOPPED', 'CANCELLED', 'INTERRUPTED',
     'BLOCKED', 'LIMIT_REACHED'))

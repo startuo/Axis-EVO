@@ -2,9 +2,9 @@
 import argparse
 import ast
 import json
-import re
 import subprocess
 import sys
+from graphlib import CycleError, TopologicalSorter
 from importlib.util import resolve_name
 from pathlib import Path
 
@@ -17,11 +17,6 @@ CORE_PATH = "src/axis_evo"
 WORKSPACE_ALLOWED_DEPS = {
     "@axis/desktop": set(),
 }
-RENDERER_FORBIDDEN_IMPORTS = re.compile(
-    r"""(?:from\s+['"]|import\s*\(\s*['"]|require\s*\(\s*['"])(?:electron|node:[a-z0-9_/-]+|fs|path|child_process|os|crypto|net|http|https)['"]"""
-)
-
-
 def check_frozen_core(root, revision):
     """Compare each Git layer independently so compensating edits cannot hide drift."""
     checks = (
@@ -72,11 +67,9 @@ def imported_names(tree, package):
                 yield node.lineno, f"{base}.{alias.name}"
 
 
-def forbidden(source, target, *, strict_legacy=False):
+def forbidden(source, target):
     if source.startswith("axis_evo.") or source == "axis_evo":
         return target == "web_api" or target.startswith("web_api.")
-    if not strict_legacy:
-        return False
     if source == "web_api.agent_transcript":
         return target in {"web_api.agent_service", "web_api.agent_http", "web_api.runtime_http"}
     if source == "web_api.runtime_storage":
@@ -85,11 +78,28 @@ def forbidden(source, target, *, strict_legacy=False):
         return target == "web_api.runtime_storage"
     if source == "web_api.agent_http":
         return target == "web_api.app"
+    if source == "web_api.workbench_http":
+        return target in {"web_api.app", "web_api.agent_http", "web_api.runtime_http"}
     return False
 
 
+def product_import_cycle(edges):
+    """Find a cycle in product imports, including imports inside functions."""
+    graph = {}
+    for source, target in sorted(edges):
+        if (source == "web_api" or source.startswith("web_api.")) and (
+                target == "web_api" or target.startswith("web_api.")):
+            graph.setdefault(source, []).append(target)
+    try:
+        tuple(TopologicalSorter(graph).static_order())
+    except CycleError as error:
+        # The sorter traverses dependency-to-dependent edges.
+        return tuple(reversed(error.args[1]))
+    return ()
+
+
 def check_monorepo_boundaries(root):
-    """Enforce workspace package DAG and keep renderer free of Electron/Node imports."""
+    """Enforce allowed workspace package dependencies."""
     violations = []
     for base in ("packages", "apps"):
         folder = root / base
@@ -107,24 +117,13 @@ def check_monorepo_boundaries(root):
                         violations.append(
                             f"{manifest.relative_to(root)}: disallowed internal dependency {dep} in {name}"
                         )
-    renderer_src = root / "web/src"
-    if renderer_src.is_dir():
-        for file in sorted(renderer_src.rglob("*.ts*")):
-            if file.name.endswith(".test.ts") or file.name.endswith(".test.tsx"):
-                continue
-            text = file.read_text(encoding="utf-8")
-            for idx, line in enumerate(text.splitlines(), 1):
-                if RENDERER_FORBIDDEN_IMPORTS.search(line):
-                    violations.append(
-                        f"{file.relative_to(root)}:{idx}: web UI must not import Node/Electron directly"
-                    )
     return violations
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dot", action="store_true", help="print the internal Python import graph")
-    parser.add_argument("--strict-legacy", action="store_true", help="also enforce legacy web_api internal boundaries")
+    parser.add_argument("--strict-legacy", action="store_true", help="compatibility alias for the default checks")
     options = parser.parse_args()
     if not check_frozen_core(ROOT, THESIS_FREEZE):
         return 1
@@ -137,7 +136,7 @@ def main():
         for line, target in imported_names(tree, package):
             if target in paths and target != name:
                 edges.add((name, target))
-            if forbidden(name, target, strict_legacy=options.strict_legacy):
+            if forbidden(name, target):
                 violations.add((path.relative_to(ROOT), line, target))
     if options.dot:
         print("digraph imports {")
@@ -148,10 +147,13 @@ def main():
         print("}")
     for path, line, target in sorted(violations):
         print(f"{path}:{line}: disallowed dependency on {target}", file=sys.stderr)
+    cycle = product_import_cycle(edges)
+    if cycle:
+        print("Python product import cycle: " + " -> ".join(cycle), file=sys.stderr)
     mono_violations = check_monorepo_boundaries(ROOT)
     for item in mono_violations:
         print(item, file=sys.stderr)
-    return int(bool(violations or mono_violations))
+    return int(bool(violations or cycle or mono_violations))
 
 
 if __name__ == "__main__":
