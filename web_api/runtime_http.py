@@ -385,6 +385,8 @@ class RuntimeHandler(WorkbenchHandler):
                 self.end_headers()
                 self.wfile.write(raw)
                 return
+            # Queueing and reading the body can outlive the admitted session.
+            self._authenticated(mutation=True)
             runtime, parts = self.server.runtime, path.strip("/").split("/")
             status = 200
             updater = self.server.desktop_updater
