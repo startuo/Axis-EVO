@@ -7,6 +7,7 @@ and approval links in Web metadata; no Skill or historical Run identity is forge
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 import hashlib
+import logging
 import os
 from pathlib import Path
 import re
@@ -29,6 +30,7 @@ SCHEMA = Path(__file__).with_name('migrations').joinpath('020_workspace_deliveri
 TABLES = ('workspace_drafts', 'workspace_deliveries', 'workspace_delivery_facts')
 _SCHEMA_CONTRACT = SchemaContract(TABLES, SCHEMA)
 TERMINAL = ('COMPLETED', 'FAILED', 'REJECTED', 'UNKNOWN')
+_LOG = logging.getLogger(__name__)
 
 
 def fail(code, message, status=409):
@@ -77,7 +79,6 @@ class CollaborationService:
         self.providers = runtime.providers
         self._pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix='axis-delivery-supervisor')
         self._slots = threading.BoundedSemaphore(4)
-        self._futures = {}
         self._closed = False
         self._delivery_launcher = delivery_launcher
         with closing(self.providers.connect()) as c:
@@ -218,7 +219,7 @@ class CollaborationService:
                 c.execute('INSERT INTO workspace_delivery_facts(delivery_id,kind,payload_json,created_at) VALUES(?,?,?,?)',
                           (delivery, 'APPROVED', canonical({'approvalSha256': prepared['approvalSha256'], 'source': 'USER_EXACT_APPROVAL'}), utc_now()))
             recorded = True
-            self._futures[delivery] = self._pool.submit(self._deliver, delivery)
+            self._pool.submit(self._deliver, delivery)
         except BaseException:
             self._slots.release()
             if recorded:
@@ -273,14 +274,20 @@ class CollaborationService:
                 self._fact(identity, inspection['run']['status'], {'runId': row['run_id'],
                     'traceConsistent': True, 'lastEvent': inspection['trace']['last_event_type'], 'eventCount': inspection['trace']['event_count']})
         except BaseException:
-            if process is not None and process.poll() is None:
-                terminate_tree(process)
-                process.wait(timeout=5)
-            self._fact(identity, 'UNKNOWN' if dispatched else 'REJECTED', {'code': 'DELIVERY_OUTCOME_NOT_CONFIRMED'})
+            try:
+                if process is not None and process.poll() is None:
+                    terminate_tree(process)
+                    process.wait(timeout=5)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                _LOG.warning('Delivery worker cleanup did not confirm exit (%s, %s)', identity, type(error).__name__)
+            finally:
+                self._fact(identity, 'UNKNOWN' if dispatched else 'REJECTED', {'code': 'DELIVERY_OUTCOME_NOT_CONFIRMED'})
         finally:
-            if process is not None:
-                close_process_job(process)
-            self._slots.release()
+            try:
+                if process is not None:
+                    close_process_job(process)
+            finally:
+                self._slots.release()
 
     def _delivery(self, row):
         request = strict_json(row['request_json'])
