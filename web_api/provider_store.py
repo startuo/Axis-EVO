@@ -3,25 +3,24 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
-import ipaddress
 import os
 import re
-import socket
 import sqlite3
 import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from axis_evo.hashing import canonical_json_bytes
-from axis_evo.planning_adapter import (OpenAICompatiblePlanningAdapter, PlanningResponse,
-                                       PlanningTransportError)
+from axis_evo.planning_adapter import (OpenAICompatiblePlanningAdapter, PlanningTransportError)
 
 from .runtime_config import (is_loopback_host, normalize_flexible_endpoint, provider_route_from_dict,
                              validate_endpoint, validate_flexible_proxy, validate_gateway_endpoint,
                              validate_gateway_model)
 from .local_gateway import LocalGatewayPlanningAdapter
 from .provider_network import (FlexibleHTTPPlanningAdapter, RoutedPlanningAdapter,
-                               connection_diagnostic, request_provider_json)
+                               connection_diagnostic, request_provider_json,
+                               SENSITIVE_PATTERN, RestrictedPlanningAdapter,
+                               configured_credential, sensitive_input, require_public_addresses)
 from .schemas import ApiError, no_redirected_parents, public_text
 from .sqlite_schema import SchemaContract, existing_database
 from .provider_credentials import LOCAL_NO_AUTH_REF, validate_credential_recipient
@@ -33,7 +32,6 @@ MAX_PROFILE_REVISIONS = 100
 _FIELDS = {"name", "protocol", "endpoint", "modelId", "credentialRef", "timeout"}
 _PROFILE_OPTIONS = {"contextWindow", "reasoningEffort", "maxOutputTokens", "promptCache", "proxy"}
 _PROXY = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
-_FAKE_IP = ipaddress.IPv4Network("198.18.0.0/15")
 _ANTHROPIC_PATH = "/apps/anthropic/v1/messages"
 _ARCHIVE_SCHEMA = """CREATE TABLE provider_archived_profiles(
     profile_id TEXT PRIMARY KEY NOT NULL REFERENCES provider_profiles(id),
@@ -42,11 +40,7 @@ _ARCHIVE_SCHEMA = """CREATE TABLE provider_archived_profiles(
 _IDENTITY = re.compile(r"provider_[0-9a-f]{32}\Z")
 _ATTEMPT = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z")
 _HASH = re.compile(r"[0-9a-f]{64}\Z")
-_SENSITIVE = re.compile(r"(?i)(?:\bbearer\s+\S+|\b(?:sk|gsk|ghp)-[A-Za-z0-9_-]{8,}|"
-                        r"(?:api[_ -]?key|authorization|password|secret|access[_ -]?token)"
-                        r"[\"']?\s*[:=]\s*[\"']?[^\s\"'}]{3,})")
-_PRIVATE_KEY = re.compile(r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----|"
-                          r"-----BEGIN PGP PRIVATE KEY BLOCK-----", re.IGNORECASE)
+
 
 
 _SCHEMA = """
@@ -137,26 +131,9 @@ def _now():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
-def _configured(env):
-    value = os.environ.get(env)
-    return bool(value and value.strip() and all(33 <= ord(c) <= 126 for c in value))
-
-
-def _sensitive_input(text, credential_envs):
-    if type(text) is not str:
-        return True
-    try:
-        text.encode("utf-8", errors="strict")
-    except UnicodeError:
-        return True
-    if _SENSITIVE.search(text) or _PRIVATE_KEY.search(text):
-        return True
-    return any(value and value in text for value in (os.environ.get(env) for env in credential_envs))
-
-
 def _safe_text(value, limit):
     if (type(value) is not str or not value.strip() or len(value) > limit
-            or public_text(value, limit) != value or _SENSITIVE.search(value)
+            or public_text(value, limit) != value or SENSITIVE_PATTERN.search(value)
             or any(ord(c) < 32 for c in value)):
         raise ValueError("Invalid profile text")
     value.encode("utf-8", errors="strict")
@@ -246,31 +223,6 @@ def _configuration(body, config, *, stored=False, credential_map=None):
     return value
 
 
-def _public_addresses(endpoint):
-    try:
-        parsed = urlsplit(endpoint)
-        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
-        if not addresses:
-            raise PlanningTransportError("dns_error")
-        resolved = [ipaddress.ip_address(result[4][0]) for result in addresses]
-        if any((getattr(address, "ipv4_mapped", None) or address) in _FAKE_IP for address in resolved):
-            raise PlanningTransportError("fake_ip_tun_blocked")
-        for address in resolved:
-            mapped = getattr(address, "ipv4_mapped", None)
-            if (getattr(address, "scope_id", None) is not None or not address.is_global or
-                    address.is_multicast or address.is_reserved
-                    or mapped is not None and not mapped.is_global):
-                raise PlanningTransportError("endpoint_policy")
-    except PlanningTransportError:
-        raise
-    except socket.gaierror:
-        raise PlanningTransportError("dns_error") from None
-    except TimeoutError:
-        raise PlanningTransportError("timeout") from None
-    except (OSError, ValueError, TypeError, IndexError):
-        raise PlanningTransportError("connection") from None
-
-
 def _provider_headers(adapter):
     if adapter.credential_env == '':
         return {}
@@ -278,7 +230,7 @@ def _provider_headers(adapter):
     if not key or any(not 33 <= ord(char) <= 126 for char in key):
         raise PlanningTransportError("credentials")
     if type(adapter.delegate) not in (RoutedPlanningAdapter, FlexibleHTTPPlanningAdapter):
-        _public_addresses(adapter.delegate.endpoint)
+        require_public_addresses(adapter.delegate.endpoint)
     if adapter.protocol == 'anthropic-compatible':
         return {'x-api-key': key, 'anthropic-version': '2023-06-01'}
     return {'Authorization': 'Bearer ' + key}
@@ -355,43 +307,6 @@ class AdapterIdentity:
     """Verified local identity only; this object cannot make a network request."""
     adapter_name: str
     model_id: str
-
-
-@dataclass(frozen=True)
-class _RestrictedAdapter:
-    delegate: OpenAICompatiblePlanningAdapter | LocalGatewayPlanningAdapter | FlexibleHTTPPlanningAdapter
-    credential_env: str
-    credential_envs: tuple[str, ...]
-    protocol: str = 'openai-compatible'
-
-    @property
-    def adapter_name(self):
-        return self.delegate.adapter_name
-
-    @property
-    def model_id(self):
-        return self.delegate.model_id
-
-    def plan(self, request_json):
-        if self.protocol == 'anthropic-compatible':
-            # Native turns use AgentProvider. Legacy Core planning keeps its
-            # existing compatibility contract and exact transport semantics.
-            raise PlanningTransportError('endpoint_policy')
-        key = os.environ.get(self.credential_env) if self.credential_env else ''
-        if self.credential_env and not _configured(self.credential_env):
-            raise PlanningTransportError("credentials")
-        if _sensitive_input(request_json, self.credential_envs):
-            raise PlanningTransportError("sensitive_content")
-        # Exact endpoint admission is backend-owned. This DNS precheck rejects
-        # known private routes; the frozen transport resolves again, so it is
-        # not a claim of pinned-IP/DNS-rebinding protection for hostile DNS.
-        if type(self.delegate) not in (LocalGatewayPlanningAdapter, RoutedPlanningAdapter, FlexibleHTTPPlanningAdapter):
-            _public_addresses(self.delegate.endpoint)
-        response = self.delegate.plan(request_json)
-        if (type(response) is not PlanningResponse or (key and key in response.response_text)
-                or _sensitive_input(response.response_text, self.credential_envs)):
-            raise PlanningTransportError("sensitive_content")
-        return response
 
 
 class ProviderStore:
@@ -530,7 +445,7 @@ class ProviderStore:
                               else connection_diagnostic(error), "httpStatus": test["http_status"]}
             creds = self._credential_map()
             ref = value["credentialRef"]
-            cred_ok = (self.config.flexible_providers and ref == LOCAL_NO_AUTH_REF) or _configured(creds.get(ref, ''))
+            cred_ok = (self.config.flexible_providers and ref == LOCAL_NO_AUTH_REF) or configured_credential(creds.get(ref, ''))
             return {"id": row["profile_id"], "revision": row["revision"], "configSha256": digest, **value, **diagnostic,
                 "credentialConfigured": cred_ok,
                 "testStatus": test["status"] if test else "NOT_TESTED", "testedAt": test["tested_at"] if test else None}
@@ -573,7 +488,7 @@ class ProviderStore:
                 raise ApiError("PROVIDER_LIMIT", "The provider store exceeds its supported budget.", 409)
             active = connection.execute("SELECT profile_id FROM provider_active_profile WHERE singleton=1").fetchone()
             creds = self._credential_map()
-            refs = [{"id": alias, "configured": _configured(env)} for alias, env in creds.items()]
+            refs = [{"id": alias, "configured": configured_credential(env)} for alias, env in creds.items()]
             return {"profiles": [self._load(connection, profile_id) for profile_id in ids],
                 "activeProfileId": active[0] if active and active[0] in ids else None,
                 "flexibleProviders": self.config.flexible_providers,
@@ -747,7 +662,7 @@ class ProviderStore:
                     timeout_seconds=pinned["timeout"],
                     proxy_spec=pinned.get("proxy"),
                 )
-                return _RestrictedAdapter(delegate, env, tuple(creds.values()), pinned['protocol'])
+                return RestrictedPlanningAdapter(delegate, env, tuple(creds.values()), pinned['protocol'])
             env = creds[ref]
             adapter_type = LocalGatewayPlanningAdapter if pinned['protocol'] == 'local-gateway' else OpenAICompatiblePlanningAdapter
             options = {}
@@ -759,7 +674,7 @@ class ProviderStore:
                 options['route_json'] = canonical_json_bytes(route.to_dict()).decode('utf-8')
             delegate = adapter_type(endpoint=pinned["endpoint"], model_id=pinned["modelId"],
                 api_key_env=env, adapter_name=identity.adapter_name, timeout_seconds=pinned["timeout"], **options)
-            return _RestrictedAdapter(delegate, env, tuple(creds.values()), pinned['protocol'])
+            return RestrictedPlanningAdapter(delegate, env, tuple(creds.values()), pinned['protocol'])
         except (ApiError, KeyError, TypeError, ValueError):
             raise ApiError("PROVIDER_INTEGRITY", "The selected provider revision cannot be used.", 409) from None
 
@@ -769,7 +684,7 @@ class ProviderStore:
         Only approved credential environment names are inspected. This bounded
         admission check is not a comprehensive secret-discovery guarantee.
         """
-        if _sensitive_input(text, tuple(self._credential_map().values())):
+        if sensitive_input(text, tuple(self._credential_map().values())):
             raise ApiError("SENSITIVE_INPUT", "Sensitive input is unavailable to the Web runtime.")
 
     def discover_ad_hoc(self, body):

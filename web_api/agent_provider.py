@@ -19,8 +19,8 @@ from axis_evo.planning_adapter import (
     PlanningTransportError, _strict_json, _text,
 )
 from .local_gateway import LocalGatewayPlanningAdapter
-from .provider_network import FlexibleHTTPPlanningAdapter, RoutedPlanningAdapter, request_provider_json
-from .provider_store import _RestrictedAdapter, _configured, _public_addresses
+from .provider_network import (FlexibleHTTPPlanningAdapter, RoutedPlanningAdapter, request_provider_json,
+                               RestrictedPlanningAdapter, configured_credential, require_public_addresses)
 from .agent_context import HOST_POLICY_PREFIX
 from .agent_images import MAX_IMAGES, MAX_IMAGE_BASE64, image_capable, load_image
 from .agent_metrics import output_token_limit, usage
@@ -391,7 +391,7 @@ class AgentProvider:
     def complete(self, messages: list, tools: list, *, cache_key=None, temperature=None) -> dict:
         names = _tool_names(tools)
         adapter = self.providers.adapter(self.profile, self.attempt_id)
-        if type(adapter) is not _RestrictedAdapter:
+        if type(adapter) is not RestrictedPlanningAdapter:
             raise PlanningTransportError('endpoint_policy')
         delegate = adapter.delegate
         is_flexible = type(delegate) is FlexibleHTTPPlanningAdapter
@@ -431,7 +431,7 @@ class AgentProvider:
             raw = canonical_json_bytes(build_wire(sources))
             if len(raw) > MAX_REQUEST_BYTES + MAX_IMAGES * (MAX_IMAGE_BASE64 + 256):
                 raise PlanningTransportError('oversized_request')
-        if adapter.credential_env and not _configured(adapter.credential_env):
+        if adapter.credential_env and not configured_credential(adapter.credential_env):
             raise PlanningTransportError('credentials')
         if local_gateway:
             envelope = delegate._request('POST', '/v1/chat/completions', raw)
@@ -439,7 +439,7 @@ class AgentProvider:
                 raise PlanningTransportError('assistant_content')
         else:
             if type(delegate) not in (RoutedPlanningAdapter, FlexibleHTTPPlanningAdapter):
-                _public_addresses(delegate.endpoint)
+                require_public_addresses(delegate.endpoint)
             envelope = self._https(delegate, raw, anthropic=True) if anthropic else self._https(delegate, raw)
         # Check the entire envelope, including reasoning and provider metadata,
         # before returning or persisting any part of it.

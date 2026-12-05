@@ -92,10 +92,10 @@ def require_runtime_interpreter():
 def require_runtime_inputs(config, workbench):
     from axis_evo.planning_provenance import _require_planning_schema
     from .runtime_policy import load_template
-    from .provider_store import _sensitive_input
+    from .provider_network import sensitive_input
     require_runtime_interpreter()
     def check_text(text):
-        if _sensitive_input(text, tuple(config.credentials.values())):
+        if sensitive_input(text, tuple(config.credentials.values())):
             raise ApiError('SENSITIVE_INPUT', 'Configured task data contains prohibited secret content.')
     for runtime in config.projects:
         project = workbench.project(runtime.id)

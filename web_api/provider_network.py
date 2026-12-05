@@ -7,7 +7,9 @@ are used for CONNECT. Direct legacy profiles remain a separate transport.
 """
 from dataclasses import dataclass, field
 import http.client
+import ipaddress
 import os
+import re
 import socket
 import ssl
 import time
@@ -16,7 +18,8 @@ from urllib.request import getproxies
 
 from axis_evo.hashing import canonical_json_bytes
 from axis_evo.planning_adapter import (MAX_RESPONSE_BYTES, OpenAICompatiblePlanningAdapter,
-                                       PlanningTransportError, _response_bytes, _strict_json)
+                                       PlanningResponse, PlanningTransportError, _response_bytes, _strict_json)
+from .local_gateway import LocalGatewayPlanningAdapter
 from .runtime_config import OfficialHostRoute, is_loopback_host, provider_route_from_dict
 
 
@@ -205,7 +208,6 @@ class FlexibleHTTPPlanningAdapter:
         return http.client.HTTPConnection(host, port, timeout=self.timeout_seconds)
 
     def plan(self, request_json):
-        from axis_evo.planning_adapter import PlanningResponse
         headers = {'Content-Type': 'application/json'}
         if self.api_key_env:
             key = os.environ.get(self.api_key_env)
@@ -226,3 +228,90 @@ class FlexibleHTTPPlanningAdapter:
         except (KeyError, IndexError, TypeError, ValueError):
             raise PlanningTransportError('assistant_content') from None
         return PlanningResponse(response_text=text, adapter_name=self.adapter_name, model_id=self.model_id)
+
+
+_FAKE_IP = ipaddress.IPv4Network("198.18.0.0/15")
+SENSITIVE_PATTERN = re.compile(r"(?i)(?:\bbearer\s+\S+|\b(?:sk|gsk|ghp)-[A-Za-z0-9_-]{8,}|"
+                        r"(?:api[_ -]?key|authorization|password|secret|access[_ -]?token)"
+                        r"[\"']?\s*[:=]\s*[\"']?[^\s\"'}]{3,})")
+_PRIVATE_KEY = re.compile(r"-----BEGIN (?:(?:RSA|EC|DSA|OPENSSH|ENCRYPTED) )?PRIVATE KEY-----|"
+                          r"-----BEGIN PGP PRIVATE KEY BLOCK-----", re.IGNORECASE)
+
+
+def configured_credential(env):
+    value = os.environ.get(env)
+    return bool(value and value.strip() and all(33 <= ord(c) <= 126 for c in value))
+
+
+def sensitive_input(text, credential_envs):
+    if type(text) is not str:
+        return True
+    try:
+        text.encode("utf-8", errors="strict")
+    except UnicodeError:
+        return True
+    if SENSITIVE_PATTERN.search(text) or _PRIVATE_KEY.search(text):
+        return True
+    return any(value and value in text for value in (os.environ.get(env) for env in credential_envs))
+
+
+def require_public_addresses(endpoint):
+    try:
+        parsed = urlsplit(endpoint)
+        addresses = socket.getaddrinfo(parsed.hostname, parsed.port or 443, type=socket.SOCK_STREAM)
+        if not addresses:
+            raise PlanningTransportError("dns_error")
+        resolved = [ipaddress.ip_address(result[4][0]) for result in addresses]
+        if any((getattr(address, "ipv4_mapped", None) or address) in _FAKE_IP for address in resolved):
+            raise PlanningTransportError("fake_ip_tun_blocked")
+        for address in resolved:
+            mapped = getattr(address, "ipv4_mapped", None)
+            if (getattr(address, "scope_id", None) is not None or not address.is_global or
+                    address.is_multicast or address.is_reserved
+                    or mapped is not None and not mapped.is_global):
+                raise PlanningTransportError("endpoint_policy")
+    except PlanningTransportError:
+        raise
+    except socket.gaierror:
+        raise PlanningTransportError("dns_error") from None
+    except TimeoutError:
+        raise PlanningTransportError("timeout") from None
+    except (OSError, ValueError, TypeError, IndexError):
+        raise PlanningTransportError("connection") from None
+
+
+@dataclass(frozen=True)
+class RestrictedPlanningAdapter:
+    delegate: OpenAICompatiblePlanningAdapter | LocalGatewayPlanningAdapter | FlexibleHTTPPlanningAdapter
+    credential_env: str
+    credential_envs: tuple[str, ...]
+    protocol: str = 'openai-compatible'
+
+    @property
+    def adapter_name(self):
+        return self.delegate.adapter_name
+
+    @property
+    def model_id(self):
+        return self.delegate.model_id
+
+    def plan(self, request_json):
+        if self.protocol == 'anthropic-compatible':
+            # Native turns use AgentProvider. Legacy Core planning keeps its
+            # existing compatibility contract and exact transport semantics.
+            raise PlanningTransportError('endpoint_policy')
+        key = os.environ.get(self.credential_env) if self.credential_env else ''
+        if self.credential_env and not configured_credential(self.credential_env):
+            raise PlanningTransportError("credentials")
+        if sensitive_input(request_json, self.credential_envs):
+            raise PlanningTransportError("sensitive_content")
+        # Exact endpoint admission is backend-owned. This DNS precheck rejects
+        # known private routes; the frozen transport resolves again, so it is
+        # not a claim of pinned-IP/DNS-rebinding protection for hostile DNS.
+        if type(self.delegate) not in (LocalGatewayPlanningAdapter, RoutedPlanningAdapter, FlexibleHTTPPlanningAdapter):
+            require_public_addresses(self.delegate.endpoint)
+        response = self.delegate.plan(request_json)
+        if (type(response) is not PlanningResponse or (key and key in response.response_text)
+                or sensitive_input(response.response_text, self.credential_envs)):
+            raise PlanningTransportError("sensitive_content")
+        return response
