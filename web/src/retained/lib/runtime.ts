@@ -1,12 +1,12 @@
 import { validateCoreData } from "./api";
 import { createSessionInitializer } from './runtimeSession';
 import {validateFeedbackData} from './feedbackData';
-import {validateBrowserData} from './browser';
-import {validateWorkspaceData} from './workspace';
+import {validateBrowserData} from './browserData';
+import {validateWorkspaceData} from './workspaceData';
 import {validateAgentData} from './agent';
-import type { RunView } from "./types";
+import type { RunView, SkillRef } from "./types";
 
-export type SkillRef = { skill_id: string; skill_version: number };
+export type { SkillRef } from './types';
 export type ReadPolicyIdentity = { policySha256:string; authorityId:number };
 export type RuntimeCapabilities = {
   enabled: boolean;

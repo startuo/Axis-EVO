@@ -1,15 +1,12 @@
 /** 外观偏好与运行限额。 */
 import { useEffect, useRef, useState } from 'react';
 import { LoaderCircle, SlidersHorizontal } from 'lucide-react';
-import type { Settings } from '@axis/protocol';
 import { useToast } from '../../../components/Toasts';
 import { errorMessage } from '../../../lib/format';
 import { Field, SectionHeader, TextInput } from '../ui';
-import { AppearanceControls } from './AppearanceControls';
+import { AppearanceControls, type AppearanceControlsProps } from './AppearanceControls';
 
-export interface PreferencesSectionProps {
-  settings: Settings | null;
-  updateSettings: (patch: Partial<Settings>) => Promise<Settings>;
+export interface PreferencesSectionProps extends AppearanceControlsProps {
   pythonRuntime?: boolean;
 }
 

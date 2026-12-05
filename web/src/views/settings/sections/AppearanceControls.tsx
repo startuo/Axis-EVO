@@ -2,7 +2,6 @@ import { Check, Monitor, Moon, RotateCcw, Sun } from 'lucide-react';
 import type { Settings } from '@axis/protocol';
 import { useAppearance } from '../../../hooks/useTheme';
 import { DEFAULT_APPEARANCE, OBSIDIAN_PRISM_ACCENTS, OBSIDIAN_PRISM_PALETTES, type AppearancePreference } from '../../../lib/appearance';
-import type { PreferencesSectionProps } from './PreferencesSection';
 
 const themes = [
   { id: 'default', name: 'Axis 默认', description: '暖陶土色调与积云背景' },
@@ -24,10 +23,12 @@ const widgets = [
   { key: 'prismRim', label: '输入舱棱镜边框', description: '指针经过输入舱边缘时点亮细边。' },
 ] as const;
 
-export function AppearanceControls({ settings, updateSettings }: {
+export interface AppearanceControlsProps {
   settings: Settings | null;
-  updateSettings: PreferencesSectionProps['updateSettings'];
-}) {
+  updateSettings: (patch: Partial<Settings>) => Promise<Settings>;
+}
+
+export function AppearanceControls({ settings, updateSettings }: AppearanceControlsProps) {
   const appearance = useAppearance(settings, updateSettings);
   const customised = (Object.keys(DEFAULT_APPEARANCE) as (keyof AppearancePreference)[])
     .some((key) => appearance[key] !== DEFAULT_APPEARANCE[key]);

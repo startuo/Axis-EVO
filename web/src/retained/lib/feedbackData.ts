@@ -1,4 +1,4 @@
-import type {SkillRef} from './runtime';
+import type {SkillRef} from './types';
 
 export type FeedbackSource={type:'CORE_RUN'|'PLANNING_ATTEMPT';projectId:string;threadId:string;
   conversationId:string|null;turnId:string|null;skillRef:SkillRef;cardSha256:string;sourceSha256:string;

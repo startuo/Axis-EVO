@@ -1,3 +1,4 @@
+export type SkillRef = { skill_id: string; skill_version: number };
 export type Mode = "demo" | "connected";
 export type RunStatus = "RUNNING" | "COMPLETED" | "FAILED" | "INTERRUPTED";
 export type FactStatus = "success" | "warning" | "neutral" | "error";
