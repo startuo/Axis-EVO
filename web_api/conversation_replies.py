@@ -6,17 +6,23 @@ content, never a Plan, approval, ToolResult or independent Acceptance result.
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 import hashlib
+import os
 from pathlib import Path
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 from uuid import uuid4
 
 from axis_evo.events import utc_now
 from axis_evo.hashing import canonical_json_bytes
+from axis_evo.process_limits import managed_popen, terminate_tree, close_process_job
 from axis_evo.planning_adapter import PlanningResponse, PlanningTransportError
 from . import conversation_store as conversations
-from .schemas import ApiError, MAX_DATABASE_BYTES, strict_json
+from .agent_model_worker_authority import worker_authority
+from .process_environment import child_environment
+from .schemas import ApiError, MAX_DATABASE_BYTES, no_redirected_parents, strict_json
 from .sqlite_schema import SchemaContract
 
 TABLES = ('runtime_chat_requests', 'runtime_chat_facts', 'runtime_conversation_items')
@@ -366,6 +372,80 @@ def context_index_sha256(c, conversation_id):
     return _sha(_canonical(items))
 
 
+def supervise_reply(service, request_id, worker_id):
+    providers = service.providers
+    c = providers.connect()
+    try:
+        _, profile, _ = _request(c, request_id, providers)
+    finally:
+        c.close()
+    config = providers.config
+    # Only selected network authority, no project roots, TaskSpec, Skill or Core DB.
+    authority, credential_env = worker_authority(providers, profile, request_id)
+    descriptor = {'schema_version': 1, **authority}
+    path = config.data_dir/(request_id + '-reply-worker.json')
+    no_redirected_parents(path)
+    root = Path(__file__).resolve().parent.parent
+    env = child_environment()
+    env['PYTHONPATH'] = str(root/'src') + os.pathsep + str(root)
+    env.update(credential_env)
+    process = None
+    reader = None
+    candidate = bytearray()
+    overflow = threading.Event()
+    stopped = False
+    try:
+        with path.open('x', encoding='utf-8') as stream:
+            stream.write(_canonical(descriptor))
+        process = managed_popen([sys.executable, '-m', 'web_api.reply_worker', str(path), request_id, worker_id],
+            env=env, cwd=root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL, start_new_session=os.name != 'nt')
+        def drain():
+            try:
+                while chunk := process.stdout.read(1024):
+                    if len(candidate) + len(chunk) > MAX_FACT_BYTES + 1024:
+                        overflow.set()
+                        return
+                    candidate.extend(chunk)
+            except (OSError, ValueError):
+                overflow.set()
+            finally:
+                process.stdout.close()
+        reader = threading.Thread(target=drain, daemon=True)
+        reader.start()
+        deadline = time.monotonic() + profile['timeout'] + 10
+        while process.poll() is None or reader.is_alive():
+            if service._closed or time.monotonic() >= deadline or overflow.is_set():
+                stopped = True
+                reason = 'REPLY_SHUTDOWN' if service._closed else 'REPLY_OUTPUT_LIMIT' if overflow.is_set() else 'REPLY_DEADLINE'
+                # Terminal interruption wins before killing or draining a late
+                # exit-0 candidate. A stopped attempt can never become a reply.
+                interrupt(providers, request_id, reason)
+                terminate_tree(process)
+                break
+            time.sleep(0.05)
+        process.wait(timeout=5)
+        reader.join(timeout=1)
+        if not stopped and process.returncode == 0 and not reader.is_alive() and not overflow.is_set():
+            value = strict_json(bytes(candidate), MAX_FACT_BYTES + 1024)
+            if type(value) is not dict or value.keys() != {'kind','payload'}:
+                raise ValueError('Invalid reply worker candidate')
+            # Candidate bytes are not logs, not an accepted message and never
+            # written to a file. Parent owns full credential checks and COMMIT.
+            commit_reply_candidate(providers, request_id, value['kind'], value['payload'])
+    finally:
+        if process is not None:
+            if process.poll() is None:
+                terminate_tree(process)
+            close_process_job(process)
+            process.wait(timeout=5)
+        if reader is not None:
+            reader.join(timeout=1)
+        path.unlink(missing_ok=True)
+        # Exit 0 is not a reply. The committed response row is the only success.
+        interrupt(providers, request_id, 'REPLY_WORKER_EXIT_UNCONFIRMED')
+
+
 class ReplyService:
     def __init__(self, runtime, *, adapter_factory=None):
         self.runtime, self.providers = runtime, runtime.providers
@@ -485,7 +565,6 @@ class ReplyService:
             elif self.adapter_factory is not None:
                 produce_reply(self.providers, request_id, worker, self.adapter_factory)
             else:
-                from .reply_worker import supervise_reply
                 supervise_reply(self, request_id, worker)
         finally:
             try:
