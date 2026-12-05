@@ -26,6 +26,7 @@ from .agent_memory import (HOST_ONLY_COMMANDS, MEMORY_COMMANDS, MEMORY_TOOLS, bi
                            checked_memory_prompt, memory_enabled, memory_errors, replay, run_command)
 from .memory import MemoryStore
 from .agent_evolution import AgentEvolution
+from .agent_evolution_policy import POLICY_FIELDS
 from .agent_provider_worker import complete_isolated
 from .agent_context import (
     HOST_POLICY_PREFIX, auto_compact_snapshot, bounded_context, compact_conversation, continuation_context,
@@ -128,16 +129,22 @@ class AgentService:
 
     def settings(self,wid,body):
         with self._lock:
-            result=self.workspaces.settings(wid,body)
+            changes = self.workspaces.settings_change(wid, body)
+            policy = self.evolution.get_policy(wid)
+            mode = body['evolutionMode'].upper()
+            evolution = None
+            if policy['mode'] != mode:
+                evolution = self.evolution.prepare_policy({
+                    **{key: policy[key] for key in POLICY_FIELDS}, 'mode': mode,
+                })
+            if changes is not None:
+                self.workspaces.save_settings(wid, changes)
             if body.get('memoryMode') == 'disabled':
                 with memory_errors():
                     self.memory.invalidate_workspace(wid)
-            policy=self.evolution.get_policy(wid)
-            # Keep UI mode and the actual evolution authority on one value.
-            policy={k:policy[k] for k in ('mode','revisionProfileId','revisionProfileRevision','reviewerProfileId','reviewerProfileRevision')}
-            policy['mode']=body['evolutionMode'].upper()
-            self.evolution.set_policy(wid,policy)
-            return result
+            if evolution is not None:
+                self.evolution.save_policy(wid, evolution)
+            return self.workspaces.get(wid)
 
     def _finish(self,turn,status,code=None,answer=None,*,basis=None,auto_snapshot=None):
         interruption_code=None

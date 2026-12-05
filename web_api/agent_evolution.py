@@ -28,6 +28,7 @@ from axis_evo.storage import connect_database
 
 from .agent_provider_worker import complete_isolated
 from .agent_experience import diagnose, cost, tool_incidents, select_cases
+from .agent_evolution_policy import MODES, POLICY_FIELDS, read_policy
 from .agent_skill_gate import (POLICY_ID, SUCCESS, TERMINAL, assess_comparison,
     _path_key, compare_positions, judge_artifacts, sim_ledger, task_summary, validate_checks)
 from .agent_skill_triage import prune_workflow, token_count, triage_feedback
@@ -39,12 +40,7 @@ from .schemas import ApiError, no_redirected_parents, strict_json
 
 MAX_SKILLS = 200
 MAX_INSTRUCTION_BYTES = 32 * 1024
-MODES = ('OFF', 'OBSERVE', 'AUTO')
 EVALUATIONS = ('MET_EXPECTATIONS', 'NEEDS_IMPROVEMENT', 'UNABLE_TO_ASSESS')
-POLICY_FIELDS = ('mode', 'revisionProfileId', 'revisionProfileRevision',
-    'reviewerProfileId', 'reviewerProfileRevision')
-_DEFAULT_POLICY = {'mode': 'OBSERVE', 'revisionProfileId': None,
-    'revisionProfileRevision': None, 'reviewerProfileId': None, 'reviewerProfileRevision': None}
 _SHA = re.compile(r'[0-9a-f]{64}\Z')
 
 
@@ -398,11 +394,9 @@ class AgentEvolution:
                 'authority':'EXPLICIT_USER_ACTION'}, workspace_id, cycle_id, record_id=adoption_id)
 
     def get_policy(self, workspace_id):
-        policies = self.store.records('evolution_policy', workspace_id=workspace_id, limit=1)
-        return {**(policies[-1]['payload'] if policies else _DEFAULT_POLICY),
-            'id': policies[-1]['id'] if policies else None, 'gatePolicyId': POLICY_ID}
+        return read_policy(self.store, workspace_id)
 
-    def set_policy(self, workspace_id, body):
+    def prepare_policy(self, body):
         if type(body) is not dict or body.keys() != set(POLICY_FIELDS) or body['mode'] not in MODES:
             raise ApiError('AGENT_EVOLUTION_POLICY', '演化策略字段无效。')
         for prefix in ('revision', 'reviewer'):
@@ -413,9 +407,20 @@ class AgentEvolution:
                 if type(revision) is not int or revision < 1:
                     raise ApiError('AGENT_EVOLUTION_POLICY', '模型配置版本无效。')
                 self.providers.get(profile_id, revision)
+        self.providers.check_text(canonical_json_bytes(body).decode('utf-8'))
+        return dict(body)
+
+    def save_policy(self, workspace_id, policy):
+        """Persist a prepared policy through the sole evolution authority."""
         with self._authority_lock, self._lock:
-            record = self._append('evolution_policy', dict(body), workspace_id)
+            current = self.get_policy(workspace_id)
+            if current['id'] is not None and policy == {key: current[key] for key in POLICY_FIELDS}:
+                return current
+            record = self.store.append('evolution_policy', policy, workspace_id)
         return {**record['payload'], 'id': record['id'], 'gatePolicyId': POLICY_ID}
+
+    def set_policy(self, workspace_id, body):
+        return self.save_policy(workspace_id, self.prepare_policy(body))
 
     def _task(self, workspace_id, turn_id):
         task = self.task_reader(turn_id)

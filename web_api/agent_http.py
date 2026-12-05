@@ -240,11 +240,7 @@ def mutate(service,tail,body):
             with service._lock:
                 return service.workspaces.revoke_source(wid,tail[3])
         if tail[2:]==['evolution','policy']:
-            with service._lock:
-                result=service.evolution.set_policy(wid,body)
-                current=service.workspaces.get(wid)['policy']
-                service.workspaces.settings(wid,{**current,'evolutionMode':body['mode'].lower()})
-                return result
+            return service.evolution.set_policy(wid,body)
     raise ApiError('ROUTE_NOT_FOUND','Agent 操作不存在。',404)
 
 

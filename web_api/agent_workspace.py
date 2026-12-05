@@ -8,6 +8,7 @@ import time
 from uuid import uuid4
 
 from axis_evo.sandbox import WorkspacePathResolver
+from .agent_evolution_policy import MODES, read_policy
 from .schemas import ApiError, no_redirected_parents, public_text
 
 MAX_FILE_BYTES = 128 * 1024
@@ -15,6 +16,7 @@ MAX_READ_FILE_BYTES = 4 * 1024 * 1024
 MAX_DOCUMENT_BYTES = 12 * 1024 * 1024
 MAX_SCAN_ENTRIES = 2000
 MAX_SEARCH_BYTES = 8 * 1024 * 1024
+WORKSPACE_EVOLUTION_MODES = tuple(mode.lower() for mode in MODES)
 TEXT_SUFFIXES = frozenset(('.md','.markdown','.mdx','.txt','.rst','.csv','.tsv','.json','.yaml','.yml','.toml',
     '.py','.js','.mjs','.cjs','.ts','.tsx','.jsx','.html','.css','.scss','.c','.h','.cpp','.rs','.go','.java','.xml','.sql',
     '.sh','.ps1','.bat','.cmd','.ini','.cfg','.lock','.vue','.svelte','.jsonl','.ndjson','.log','.graphql',
@@ -115,7 +117,7 @@ class AgentWorkspaces:
             if os.path.normcase(workspace['payload']['path']) == os.path.normcase(str(path)):
                 return self.get(workspace['id'])
         record = self.store.append('workspace', {'name':name,'path':str(path),'rootIdentity':pin,
-            'policy':{'writeMode':body['writeMode'],'evolutionMode':'observe','style':'balanced'},'shareWithProvider':True},
+            'policy':{'writeMode':body['writeMode'],'style':'balanced'},'shareWithProvider':True},
             identity='workspace_'+uuid4().hex)
         return self.get(record['id'])
 
@@ -130,15 +132,17 @@ class AgentWorkspaces:
         for source in self.store.records('source',workspace_id=workspace_id,limit=100):
             revoked = self.store.records('source_revoked',workspace_id=workspace_id,parent_id=source['id'],limit=1)
             sources.append({'id':source['id'],**source['payload'],'enabled':not revoked})
+        settings = changes[-1]['payload'] if changes else value['policy']
+        mode = read_policy(self.store, workspace_id, workspace=value)['mode'].lower()
         return {'id':workspace_id,**value,'revision':len(changes)+1,
-                'policy':changes[-1]['payload'] if changes else value['policy'],'sources':sources}
+                'policy':{**settings, 'evolutionMode':mode},'sources':sources}
 
-    def settings(self, workspace_id, body):
+    def settings_change(self, workspace_id, body):
         current = self.get(workspace_id)['policy']
         required = {'writeMode','evolutionMode','style'}
         options = {'stallReadSteps','verifierMode','memoryMode'}
         if (type(body) is not dict or not required <= body.keys() <= required | options
-                or body['writeMode'] not in ('read','write') or body['evolutionMode'] not in ('off','observe','auto')
+                or body['writeMode'] not in ('read','write') or body['evolutionMode'] not in WORKSPACE_EVOLUTION_MODES
                 or body['style'] not in ('concise','balanced','detailed')):
             fail('WORKSPACE_POLICY_INVALID', '工作区策略无效。')
         if 'stallReadSteps' in body and (type(body['stallReadSteps']) is not int or not 4 <= body['stallReadSteps'] <= 16):
@@ -147,8 +151,13 @@ class AgentWorkspaces:
             fail('WORKSPACE_POLICY_INVALID', '独立验证模式无效。')
         if 'memoryMode' in body and body['memoryMode'] not in ('enabled','disabled'):
             fail('WORKSPACE_POLICY_INVALID','记忆模式无效。')
-        self.store.append('workspace_settings', current | body, workspace_id)
-        return self.get(workspace_id)
+        settings = current | body
+        settings.pop('evolutionMode')
+        current.pop('evolutionMode')
+        return settings if settings != current else None
+
+    def save_settings(self, workspace_id, settings):
+        self.store.append('workspace_settings', settings, workspace_id)
 
     def add_source(self, workspace_id, body):
         workspace = self.get(workspace_id)

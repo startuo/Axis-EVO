@@ -174,7 +174,7 @@ def evaluate_candidate(service, request):
         root=directory/'workspace'
         root.mkdir(parents=True,exist_ok=False)
         wid=service.store.append('workspace',{'name':'Skill comparison','path':str(root),
-            'rootIdentity':root_identity(root),'policy':{'writeMode':'write','evolutionMode':'off','style':workspace['policy']['style']},
+            'rootIdentity':root_identity(root),'policy':{'writeMode':'write','style':workspace['policy']['style']},
             'shareWithProvider':True,'internalEvaluation':True})['id']
         if execution['enabled']:
             service.store.append('execution_policy',{k:v for k,v in execution.items() if k!='id'},wid)
