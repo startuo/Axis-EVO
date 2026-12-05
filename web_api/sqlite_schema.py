@@ -1,8 +1,11 @@
-"""Schema signatures derived from the same DDL used to initialize a store."""
+"""SQLite schema contracts and bounded read-only database access."""
 from collections.abc import Callable
-from contextlib import closing
+from contextlib import closing, contextmanager
 from functools import cached_property
+from pathlib import Path
 import sqlite3
+
+from .schemas import ApiError, MAX_DATABASE_BYTES, no_redirected_parents
 
 
 class SchemaContract:
@@ -28,3 +31,24 @@ class SchemaContract:
 
     def matches(self, connection: sqlite3.Connection) -> bool:
         return self.objects(connection) == self.expected
+
+
+@contextmanager
+def existing_database(path):
+    path = Path(path).absolute()
+    no_redirected_parents(path)
+    if not path.is_file() or path.stat().st_size > MAX_DATABASE_BYTES:
+        raise ApiError('STORAGE_UNPREPARED', 'An existing bounded database is required; run explicit setup.', 503)
+    c = sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, isolation_level=None, timeout=5)
+    c.row_factory = sqlite3.Row
+    try:
+        c.execute('PRAGMA foreign_keys=ON')
+        c.execute('PRAGMA trusted_schema=OFF')
+        c.execute('PRAGMA query_only=ON')
+        if c.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
+            raise ValueError('Existing database must already use WAL')
+        c.execute('BEGIN')
+        yield c
+    finally:
+        c.rollback()
+        c.close()

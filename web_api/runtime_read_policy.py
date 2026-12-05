@@ -45,7 +45,7 @@ _SCHEMA_CONTRACT = SchemaContract(TABLES, _sql)
 
 
 def guard(c):
-    runtime_jobs._unshadowed(c)
+    runtime_jobs.require_unshadowed(c)
     if (c.execute('SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN (?,?,?,?)', TABLES).fetchone()
             or not _SCHEMA_CONTRACT.matches(c)):
         _error()
@@ -60,7 +60,7 @@ def initialize(c):
         raise ValueError('read policy initializer rejects caller transactions')
     if c.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
         raise sqlite3.IntegrityError('read policy requires foreign keys')
-    runtime_jobs._unshadowed(c)
+    runtime_jobs.require_unshadowed(c)
     if not runtime_jobs.JOB_SCHEMA.matches(c):
         _error()
     if available(c):

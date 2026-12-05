@@ -3,7 +3,7 @@
 Startup verifies existing schema; only an explicit maintenance call may create
 or upgrade metadata. This module never migrates a configured Core database.
 """
-from contextlib import closing, contextmanager
+from contextlib import closing
 from html.parser import HTMLParser
 from pathlib import Path
 import sqlite3
@@ -11,7 +11,35 @@ import sys
 import time
 from urllib.parse import urlsplit
 
+from .provider_store import require_provider_schema
 from .schemas import ApiError, MAX_DATABASE_BYTES, no_redirected_parents, strict_json
+from .sqlite_schema import SchemaContract, existing_database
+
+
+THREAD_DDL = """
+CREATE TABLE IF NOT EXISTS runtime_threads (
+ id TEXT PRIMARY KEY, project_id TEXT NOT NULL, prompt TEXT NOT NULL,
+ profile_json TEXT NOT NULL, skill_json TEXT NOT NULL, manifest_json TEXT NOT NULL,
+ created_at TEXT NOT NULL, updated_at TEXT NOT NULL, status TEXT NOT NULL,
+ proposal_id TEXT UNIQUE, approved_digest TEXT, reserved_run_id TEXT NOT NULL UNIQUE,
+ error_code TEXT);
+CREATE TRIGGER IF NOT EXISTS runtime_threads_identity BEFORE UPDATE ON runtime_threads
+ WHEN NEW.id IS NOT OLD.id OR NEW.project_id IS NOT OLD.project_id
+ OR NEW.prompt IS NOT OLD.prompt OR NEW.profile_json IS NOT OLD.profile_json
+ OR NEW.skill_json IS NOT OLD.skill_json OR NEW.manifest_json IS NOT OLD.manifest_json
+ OR NEW.created_at IS NOT OLD.created_at OR NEW.reserved_run_id IS NOT OLD.reserved_run_id
+ OR (OLD.proposal_id IS NOT NULL AND NEW.proposal_id IS NOT OLD.proposal_id)
+ OR (OLD.approved_digest IS NOT NULL AND NEW.approved_digest IS NOT OLD.approved_digest)
+ BEGIN SELECT RAISE(ABORT, 'runtime thread identity is immutable'); END;
+CREATE TRIGGER IF NOT EXISTS runtime_threads_no_delete BEFORE DELETE ON runtime_threads
+ BEGIN SELECT RAISE(ABORT, 'runtime history is retained'); END;
+CREATE TRIGGER IF NOT EXISTS runtime_threads_no_replace BEFORE INSERT ON runtime_threads
+ WHEN EXISTS(SELECT 1 FROM runtime_threads WHERE id=NEW.id OR reserved_run_id=NEW.reserved_run_id)
+ BEGIN SELECT RAISE(ABORT, 'runtime history cannot be replaced'); END;
+"""
+
+
+THREAD_SCHEMA = SchemaContract(('runtime_threads',), THREAD_DDL)
 
 
 def require_sqlite_compatibility():
@@ -32,38 +60,10 @@ def require_sqlite_compatibility():
         source.close()
 
 
-@contextmanager
-def existing_database(path):
-    path = Path(path).absolute()
-    no_redirected_parents(path)
-    if not path.is_file() or path.stat().st_size > MAX_DATABASE_BYTES:
-        raise ApiError('STORAGE_UNPREPARED', 'An existing bounded database is required; run explicit setup.', 503)
-    c = sqlite3.connect(path.as_uri()+'?mode=ro', uri=True, isolation_level=None, timeout=5)
-    c.row_factory = sqlite3.Row
-    try:
-        c.execute('PRAGMA foreign_keys=ON')
-        c.execute('PRAGMA trusted_schema=OFF')
-        c.execute('PRAGMA query_only=ON')
-        if c.execute('PRAGMA journal_mode').fetchone()[0] != 'wal':
-            raise ValueError('Existing database must already use WAL')
-        c.execute('BEGIN')
-        yield c
-    finally:
-        c.rollback()
-        c.close()
-
-
-def require_provider_schema(c):
-    from .provider_store import PROVIDER_SCHEMA
-    if not PROVIDER_SCHEMA.matches(c):
-        raise ValueError('Provider schema is missing or unexpected; explicit setup is required')
-
-
 def require_base_schema(c):
-    from .runtime_service import THREAD_SCHEMA
     from . import runtime_jobs
     require_provider_schema(c)
-    runtime_jobs._unshadowed(c)
+    runtime_jobs.require_unshadowed(c)
     if not THREAD_SCHEMA.matches(c) or not runtime_jobs.JOB_SCHEMA.matches(c):
         raise ValueError('Runtime schema is missing or unexpected; explicit setup is required')
 
@@ -122,7 +122,6 @@ def require_existing_runtime(config, workbench):
 
 
 def _initialize_metadata(providers):
-    from .runtime_service import THREAD_SCHEMA, _SCHEMA
     from . import runtime_jobs, conversation_store, evolution_store, feedback_store
     with closing(providers.connect()) as c:
         existing = THREAD_SCHEMA.objects(c)
@@ -131,7 +130,7 @@ def _initialize_metadata(providers):
         if existing and not runtime_jobs.JOB_SCHEMA.objects(c) and c.execute('SELECT 1 FROM runtime_threads LIMIT 1').fetchone():
             raise ValueError('Nonempty pre-job history requires a separately reviewed migration')
         try:
-            c.executescript('BEGIN IMMEDIATE;'+_SCHEMA)
+            c.executescript('BEGIN IMMEDIATE;'+THREAD_DDL)
             c.commit()
             runtime_jobs.initialize(c)
             conversation_store.initialize(c)

@@ -24,38 +24,12 @@ from .read_facade import ReadFacade, committed_snapshot
 from .runtime_policy import (FILE_TOOLS, MAX_PROMPT_CHARS, MAX_FILE_BYTES, load_template, snapshot_task,
                              preflight_plan, seed_manifest, verify_snapshot)
 from .schemas import ApiError, MAX_DATABASE_BYTES, no_redirected_parents, strict_json
-from .sqlite_schema import SchemaContract
+from .runtime_storage import THREAD_DDL, THREAD_SCHEMA, require_base_schema, require_runtime_interpreter
 from . import runtime_jobs, runtime_read_policy
 from .runtime_process import CoordinatorLock, ProcessSupervisor
 
 _DIGEST = re.compile(r"[0-9a-f]{64}\Z")
 _THREAD = re.compile(r"thread_[0-9a-f]{32}\Z")
-_SCHEMA = """
-CREATE TABLE IF NOT EXISTS runtime_threads (
- id TEXT PRIMARY KEY, project_id TEXT NOT NULL, prompt TEXT NOT NULL,
- profile_json TEXT NOT NULL, skill_json TEXT NOT NULL, manifest_json TEXT NOT NULL,
- created_at TEXT NOT NULL, updated_at TEXT NOT NULL, status TEXT NOT NULL,
- proposal_id TEXT UNIQUE, approved_digest TEXT, reserved_run_id TEXT NOT NULL UNIQUE,
- error_code TEXT);
-CREATE TRIGGER IF NOT EXISTS runtime_threads_identity BEFORE UPDATE ON runtime_threads
- WHEN NEW.id IS NOT OLD.id OR NEW.project_id IS NOT OLD.project_id
- OR NEW.prompt IS NOT OLD.prompt OR NEW.profile_json IS NOT OLD.profile_json
- OR NEW.skill_json IS NOT OLD.skill_json OR NEW.manifest_json IS NOT OLD.manifest_json
- OR NEW.created_at IS NOT OLD.created_at OR NEW.reserved_run_id IS NOT OLD.reserved_run_id
- OR (OLD.proposal_id IS NOT NULL AND NEW.proposal_id IS NOT OLD.proposal_id)
- OR (OLD.approved_digest IS NOT NULL AND NEW.approved_digest IS NOT OLD.approved_digest)
- BEGIN SELECT RAISE(ABORT, 'runtime thread identity is immutable'); END;
-CREATE TRIGGER IF NOT EXISTS runtime_threads_no_delete BEFORE DELETE ON runtime_threads
- BEGIN SELECT RAISE(ABORT, 'runtime history is retained'); END;
-CREATE TRIGGER IF NOT EXISTS runtime_threads_no_replace BEFORE INSERT ON runtime_threads
- WHEN EXISTS(SELECT 1 FROM runtime_threads WHERE id=NEW.id OR reserved_run_id=NEW.reserved_run_id)
- BEGIN SELECT RAISE(ABORT, 'runtime history cannot be replaced'); END;
-"""
-
-
-THREAD_SCHEMA = SchemaContract(('runtime_threads',), _SCHEMA)
-
-
 def registry(*, read_only=False):
     value = PluginRegistry()
     for tool in ((ReadFileTool(),) if read_only else (ReadFileTool(), WriteFileTool(), PatchFileTool())):
@@ -66,7 +40,6 @@ def registry(*, read_only=False):
 class RuntimeService:
     def __init__(self, config, workbench_config, providers, *, adapter_factory=None,
                  worker_mode=False, worker_launcher=None):
-        from .runtime_storage import require_runtime_interpreter
         require_runtime_interpreter()
         self.config, self.workbench, self.providers = config, workbench_config, providers
         self.facade = ReadFacade(workbench_config)
@@ -93,14 +66,13 @@ class RuntimeService:
             if existing and existing != THREAD_SCHEMA.expected:
                 raise ApiError("RUNTIME_STORE_INTEGRITY", "Runtime history schema is unexpected.", 422)
             if initialize:
-                c.executescript("BEGIN IMMEDIATE;" + _SCHEMA)
+                c.executescript("BEGIN IMMEDIATE;" + THREAD_DDL)
                 if not THREAD_SCHEMA.matches(c):
                     raise ApiError("RUNTIME_STORE_INTEGRITY", "Runtime history schema is unexpected.", 422)
                 c.commit()
                 runtime_jobs.initialize(c)
                 runtime_read_policy.initialize(c)
             else:
-                from .runtime_storage import require_base_schema
                 require_base_schema(c)
         if self._isolated and not worker_mode:
             self._coordinator_lock = CoordinatorLock(config.data_dir)

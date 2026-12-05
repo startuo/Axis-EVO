@@ -30,7 +30,7 @@ def _sql():
 JOB_SCHEMA = SchemaContract(TABLES, _sql)
 
 
-def _unshadowed(c):
+def require_unshadowed(c):
     if c.execute("SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN (?,?,?,?,?)", (*TABLES, 'runtime_threads')).fetchone():
         raise sqlite3.IntegrityError('TEMP runtime fact shadowing rejected')
 
@@ -38,7 +38,7 @@ def _unshadowed(c):
 def initialize(c):
     if c.in_transaction:
         raise ValueError('runtime job initializer rejects active caller transactions')
-    _unshadowed(c)
+    require_unshadowed(c)
     if c.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
         raise sqlite3.IntegrityError('runtime jobs require foreign_keys=ON')
     existing = JOB_SCHEMA.objects(c)
@@ -60,7 +60,7 @@ def initialize(c):
 def transaction(c):
     if c.in_transaction:
         raise ValueError('runtime jobs reject active caller transactions')
-    _unshadowed(c)
+    require_unshadowed(c)
     c.execute('BEGIN IMMEDIATE')
     try:
         yield
@@ -71,14 +71,14 @@ def transaction(c):
 
 
 def one(c, sql, args):
-    _unshadowed(c)
+    require_unshadowed(c)
     if c.execute(sql, args).rowcount != 1:
         raise sqlite3.IntegrityError('runtime fact write was ignored')
 
 
 def admission(c, row, identity):
     # Called in the same admission transaction as runtime_threads INSERT.
-    _unshadowed(c)
+    require_unshadowed(c)
     if not c.in_transaction:
         raise ValueError('admission requires an owned transaction')
     if c.execute("SELECT count(*) FROM main.runtime_jobs WHERE state NOT IN ('FINISHED','FAILED','OUTCOME_UNKNOWN','AWAITING_APPROVAL')").fetchone()[0] >= 8:
@@ -121,7 +121,7 @@ def observation(c, job_id, worker, kind, detail):
 
 
 def snapshot(c, job_id):
-    _unshadowed(c)
+    require_unshadowed(c)
     job = c.execute('SELECT * FROM main.runtime_jobs WHERE job_id=?', (job_id,)).fetchone()
     if job is None:
         return None

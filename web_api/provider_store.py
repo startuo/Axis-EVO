@@ -23,7 +23,7 @@ from .local_gateway import LocalGatewayPlanningAdapter
 from .provider_network import (FlexibleHTTPPlanningAdapter, RoutedPlanningAdapter,
                                connection_diagnostic, request_provider_json)
 from .schemas import ApiError, no_redirected_parents, public_text
-from .sqlite_schema import SchemaContract
+from .sqlite_schema import SchemaContract, existing_database
 from .provider_credentials import LOCAL_NO_AUTH_REF, validate_credential_recipient
 
 
@@ -96,6 +96,11 @@ PROVIDER_SCHEMA = SchemaContract((
     "provider_profiles", "provider_profile_revisions",
     "provider_active_profile", "provider_connection_tests",
 ), _SCHEMA)
+
+
+def require_provider_schema(c):
+    if not PROVIDER_SCHEMA.matches(c):
+        raise ValueError('Provider schema is missing or unexpected; explicit setup is required')
 
 
 def _insert_one(connection, statement, values):
@@ -400,7 +405,6 @@ class ProviderStore:
         try:
             no_redirected_parents(config.data_dir)
             if not initialize:
-                from .runtime_storage import existing_database, require_provider_schema
                 with existing_database(self.path) as connection:
                     require_provider_schema(connection)
                 return
