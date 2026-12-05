@@ -2,7 +2,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import asdict
-from functools import lru_cache
 import hashlib
 import re
 import sqlite3
@@ -25,6 +24,7 @@ from .read_facade import ReadFacade, committed_snapshot
 from .runtime_policy import (FILE_TOOLS, MAX_PROMPT_CHARS, MAX_FILE_BYTES, load_template, snapshot_task,
                              preflight_plan, seed_manifest, verify_snapshot)
 from .schemas import ApiError, MAX_DATABASE_BYTES, no_redirected_parents, strict_json
+from .sqlite_schema import SchemaContract
 from . import runtime_jobs, runtime_read_policy
 from .runtime_process import CoordinatorLock, ProcessSupervisor
 
@@ -53,19 +53,7 @@ CREATE TRIGGER IF NOT EXISTS runtime_threads_no_replace BEFORE INSERT ON runtime
 """
 
 
-def _schema_objects(c):
-    return tuple(tuple(row) for row in c.execute("SELECT type,name,tbl_name,sql FROM sqlite_master "
-        "WHERE tbl_name='runtime_threads' AND name NOT LIKE 'sqlite_%' ORDER BY type,name"))
-
-
-@lru_cache(maxsize=1)
-def _expected_schema():
-    c = sqlite3.connect(":memory:")
-    try:
-        c.executescript(_SCHEMA)
-        return _schema_objects(c)
-    finally:
-        c.close()
+THREAD_SCHEMA = SchemaContract(('runtime_threads',), _SCHEMA)
 
 
 def registry(*, read_only=False):
@@ -101,12 +89,12 @@ class RuntimeService:
         elif not directory.is_dir():
             raise ValueError('Explicit Runtime storage setup is required')
         with self._web() as c:
-            existing = _schema_objects(c)
-            if existing and existing != _expected_schema():
+            existing = THREAD_SCHEMA.objects(c)
+            if existing and existing != THREAD_SCHEMA.expected:
                 raise ApiError("RUNTIME_STORE_INTEGRITY", "Runtime history schema is unexpected.", 422)
             if initialize:
                 c.executescript("BEGIN IMMEDIATE;" + _SCHEMA)
-                if _schema_objects(c) != _expected_schema():
+                if not THREAD_SCHEMA.matches(c):
                     raise ApiError("RUNTIME_STORE_INTEGRITY", "Runtime history schema is unexpected.", 422)
                 c.commit()
                 runtime_jobs.initialize(c)

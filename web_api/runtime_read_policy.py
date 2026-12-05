@@ -3,7 +3,6 @@
 No provider text creates authority. No startup or read operation retries a job.
 Revocation takes effect at grant and execution preflight, not during a Tool call.
 """
-from functools import lru_cache
 import hashlib
 from pathlib import Path
 import sqlite3
@@ -14,6 +13,7 @@ from axis_evo.sandbox import Sandbox
 from . import runtime_jobs
 from .runtime_config import ReadPolicy
 from .schemas import ApiError, strict_json
+from .sqlite_schema import SchemaContract
 
 TABLES = ('runtime_read_policies', 'runtime_read_authority', 'runtime_read_admissions', 'runtime_read_approvals')
 
@@ -41,30 +41,18 @@ def _sql():
     return sql
 
 
-def _objects(c):
-    return tuple(tuple(row) for row in c.execute("SELECT type,name,tbl_name,sql FROM main.sqlite_master "
-        "WHERE tbl_name IN (?,?,?,?) AND name NOT LIKE 'sqlite_%' ORDER BY type,name", TABLES))
-
-
-@lru_cache(maxsize=1)
-def _expected():
-    c = sqlite3.connect(':memory:')
-    try:
-        c.executescript(_sql())
-        return _objects(c)
-    finally:
-        c.close()
+_SCHEMA_CONTRACT = SchemaContract(TABLES, _sql)
 
 
 def guard(c):
     runtime_jobs._unshadowed(c)
     if (c.execute('SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN (?,?,?,?)', TABLES).fetchone()
-            or _objects(c) != _expected()):
+            or not _SCHEMA_CONTRACT.matches(c)):
         _error()
 
 
 def available(c):
-    return bool(_objects(c))
+    return bool(_SCHEMA_CONTRACT.objects(c))
 
 
 def initialize(c):
@@ -73,7 +61,7 @@ def initialize(c):
     if c.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
         raise sqlite3.IntegrityError('read policy requires foreign keys')
     runtime_jobs._unshadowed(c)
-    if runtime_jobs._objects(c) != runtime_jobs._expected():
+    if not runtime_jobs.JOB_SCHEMA.matches(c):
         _error()
     if available(c):
         guard(c)

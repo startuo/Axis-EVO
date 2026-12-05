@@ -1,6 +1,5 @@
 """Explicit Web-only immutable conversation schema and guarded fact operations."""
 from contextlib import contextmanager
-from functools import lru_cache
 import hashlib
 from pathlib import Path
 import re
@@ -9,6 +8,7 @@ import sqlite3
 from axis_evo.events import utc_now
 from axis_evo.hashing import canonical_json_bytes
 from .schemas import ApiError, strict_json
+from .sqlite_schema import SchemaContract
 
 TABLES = ('runtime_conversations','runtime_turns','runtime_messages','runtime_contexts','runtime_turn_observations')
 MAX_TURNS = 16
@@ -42,15 +42,7 @@ def _sql():
     return sql
 
 
-def _objects(c):
-    return tuple(tuple(row) for row in c.execute("SELECT type,name,tbl_name,sql FROM main.sqlite_master WHERE tbl_name IN (?,?,?,?,?) AND name NOT LIKE 'sqlite_%' ORDER BY type,name",TABLES))
-
-
-@lru_cache(maxsize=1)
-def _expected():
-    c=sqlite3.connect(':memory:')
-    try:c.executescript(_sql());return _objects(c)
-    finally:c.close()
+_SCHEMA_CONTRACT = SchemaContract(TABLES, _sql)
 
 
 def unshadowed(c):
@@ -61,7 +53,7 @@ def unshadowed(c):
 
 def guard(c):
     unshadowed(c)
-    if _objects(c)!=_expected():
+    if not _SCHEMA_CONTRACT.matches(c):
         raise ApiError('CONVERSATION_INTEGRITY','Conversation storage cannot be verified.',409)
 
 
@@ -72,7 +64,7 @@ def initialize(c):
         raise sqlite3.IntegrityError('conversation facts require foreign keys')
     if c.execute("SELECT count(*) FROM main.sqlite_master WHERE type='table' AND name IN ('runtime_threads','runtime_jobs','runtime_dispatches')").fetchone()[0]!=3:
         raise sqlite3.IntegrityError('conversation schema requires existing Web runtime 011')
-    if _objects(c):guard(c);return
+    if _SCHEMA_CONTRACT.objects(c):guard(c);return
     try:
         c.executescript('BEGIN IMMEDIATE;\n'+_sql())
         guard(c)

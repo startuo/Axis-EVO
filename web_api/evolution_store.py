@@ -1,6 +1,5 @@
 """Small append-only Web fact store; never pretends two databases are atomic."""
 from contextlib import contextmanager
-from functools import lru_cache
 from pathlib import Path
 import re
 import sqlite3
@@ -11,6 +10,7 @@ from axis_evo.hashing import canonical_json_bytes
 
 from .revision_protocol import digest
 from .schemas import strict_json
+from .sqlite_schema import SchemaContract
 
 _SQL = Path(__file__).with_name('migrations') / '013_web_skill_evolution.sql'
 _ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
@@ -18,24 +18,12 @@ MAX_FACT_BYTES = 192 * 1024
 MAX_FACTS = 8192
 
 
-def _objects(c):
-    return tuple(tuple(row) for row in c.execute("SELECT type,name,tbl_name,sql FROM main.sqlite_master "
-        "WHERE tbl_name='web_evolution_facts' AND name NOT LIKE 'sqlite_%' ORDER BY type,name"))
-
-
-@lru_cache(maxsize=1)
-def _expected():
-    c = sqlite3.connect(':memory:')
-    try:
-        c.executescript(_SQL.read_text(encoding='utf-8'))
-        return _objects(c)
-    finally:
-        c.close()
+_SCHEMA_CONTRACT = SchemaContract(('web_evolution_facts',), lambda: _SQL.read_text(encoding='utf-8'))
 
 
 def guard(c):
     if (c.execute("SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE='web_evolution_facts'").fetchone()
-            or _objects(c) != _expected()):
+            or not _SCHEMA_CONTRACT.matches(c)):
         raise ValueError('Web evolution schema is missing, shadowed or unexpected')
 
 
@@ -55,7 +43,7 @@ def transaction(c):
 def initialize(c):
     if c.in_transaction or c.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
         raise ValueError('Evolution initialization requires FK enforcement and no caller transaction')
-    if _objects(c):
+    if _SCHEMA_CONTRACT.objects(c):
         guard(c)
         return
     # Execute statements individually: executescript would implicitly COMMIT a

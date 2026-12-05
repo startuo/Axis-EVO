@@ -1,5 +1,4 @@
 """Append-only, bounded Web feedback facts in the existing Runtime database."""
-from functools import lru_cache
 from pathlib import Path
 import re
 import sqlite3
@@ -10,37 +9,26 @@ from axis_evo.hashing import canonical_json_bytes
 from .evolution_store import transaction
 from .revision_protocol import digest
 from .schemas import strict_json
+from .sqlite_schema import SchemaContract
 
 _SQL = Path(__file__).with_name('migrations') / '018_web_task_feedback.sql'
 _ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z')
 MAX_BYTES = 16384
 
 
-def _objects(c):
-    return tuple(tuple(r) for r in c.execute("SELECT type,name,tbl_name,sql FROM main.sqlite_master "
-        "WHERE tbl_name='web_feedback_facts' AND name NOT LIKE 'sqlite_%' ORDER BY type,name"))
-
-
-@lru_cache(maxsize=1)
-def _expected():
-    c = sqlite3.connect(':memory:')
-    try:
-        c.executescript(_SQL.read_text(encoding='utf-8'))
-        return _objects(c)
-    finally:
-        c.close()
+_SCHEMA_CONTRACT = SchemaContract(('web_feedback_facts',), lambda: _SQL.read_text(encoding='utf-8'))
 
 
 def guard(c):
     if (c.execute("SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN "
-            "('web_feedback_facts','runtime_threads')").fetchone() or _objects(c) != _expected()):
+            "('web_feedback_facts','runtime_threads')").fetchone() or not _SCHEMA_CONTRACT.matches(c)):
         raise ValueError('Explicit feedback schema setup is required; incompatible schemas are rejected')
 
 
 def initialize(c):
     if c.in_transaction or c.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
         raise ValueError('Feedback setup requires an owned FK-enforced transaction')
-    if _objects(c):
+    if _SCHEMA_CONTRACT.objects(c):
         guard(c)
         return
     with transaction(c):

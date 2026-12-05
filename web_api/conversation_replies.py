@@ -5,7 +5,6 @@ content, never a Plan, approval, ToolResult or independent Acceptance result.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from functools import lru_cache
 import hashlib
 from pathlib import Path
 import sqlite3
@@ -18,6 +17,7 @@ from axis_evo.hashing import canonical_json_bytes
 from axis_evo.planning_adapter import PlanningResponse, PlanningTransportError
 from . import conversation_store as conversations
 from .schemas import ApiError, MAX_DATABASE_BYTES, strict_json
+from .sqlite_schema import SchemaContract
 
 TABLES = ('runtime_chat_requests', 'runtime_chat_facts', 'runtime_conversation_items')
 MAX_REPLY_BYTES = 32 * 1024
@@ -64,27 +64,14 @@ def _sql():
     return sql
 
 
-def _objects(c):
-    return tuple(tuple(row) for row in c.execute(
-        "SELECT type,name,tbl_name,sql FROM main.sqlite_master WHERE tbl_name IN (?,?,?) "
-        "AND name NOT LIKE 'sqlite_%' ORDER BY type,name", TABLES))
-
-
-@lru_cache(maxsize=1)
-def _expected():
-    c = sqlite3.connect(':memory:')
-    try:
-        c.executescript(_sql())
-        return _objects(c)
-    finally:
-        c.close()
+_SCHEMA_CONTRACT = SchemaContract(TABLES, _sql)
 
 
 def reply_guard(c):
     conversations.guard(c)
     if c.execute('SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN (?,?,?)', TABLES).fetchone():
         raise sqlite3.IntegrityError('TEMP reply fact shadowing rejected')
-    if _objects(c) != _expected():
+    if not _SCHEMA_CONTRACT.matches(c):
         _error()
 
 
@@ -99,7 +86,7 @@ def initialize_reply_schema(c):
     conversations.guard(c)
     if c.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
         raise sqlite3.IntegrityError('reply facts require foreign keys')
-    if _objects(c):
+    if _SCHEMA_CONTRACT.objects(c):
         reply_guard(c)
         return
     try:

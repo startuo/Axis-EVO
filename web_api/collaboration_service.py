@@ -23,9 +23,11 @@ from axis_evo.process_limits import managed_popen, terminate_tree, close_process
 from .process_environment import child_environment
 from .browser_store import canonical, digest
 from .schemas import ApiError, no_redirected_parents, strict_json
+from .sqlite_schema import SchemaContract
 
 SCHEMA = Path(__file__).with_name('migrations').joinpath('020_workspace_deliveries.sql').read_text(encoding='utf-8')
 TABLES = ('workspace_drafts', 'workspace_deliveries', 'workspace_delivery_facts')
+_SCHEMA_CONTRACT = SchemaContract(TABLES, SCHEMA)
 TERMINAL = ('COMPLETED', 'FAILED', 'REJECTED', 'UNKNOWN')
 
 
@@ -37,16 +39,9 @@ def available(c):
     return c.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='workspace_drafts'").fetchone() is not None
 
 
-def schema_objects(c):
-    return tuple(tuple(row) for row in c.execute("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name IN "
-        "('workspace_drafts','workspace_deliveries','workspace_delivery_facts') AND name NOT LIKE 'sqlite_%' ORDER BY type,name"))
-
-
 def guard(c):
-    with closing(sqlite3.connect(':memory:')) as reference:
-        reference.executescript(SCHEMA)
-        if schema_objects(c) != schema_objects(reference):
-            fail('WORKSPACE_STORAGE_UNPREPARED', '请显式升级工作区存储后再使用交付物。', 503)
+    if not _SCHEMA_CONTRACT.matches(c):
+        fail('WORKSPACE_STORAGE_UNPREPARED', '请显式升级工作区存储后再使用交付物。', 503)
     if c.execute("SELECT 1 FROM sqlite_temp_master WHERE name IN ('workspace_drafts','workspace_deliveries','workspace_delivery_facts')").fetchone():
         fail('WORKSPACE_STORAGE_REJECTED', '工作区记录身份不一致。')
 

@@ -2,7 +2,6 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from functools import lru_cache
 import hashlib
 import ipaddress
 import os
@@ -24,6 +23,7 @@ from .local_gateway import LocalGatewayPlanningAdapter
 from .provider_network import (FlexibleHTTPPlanningAdapter, RoutedPlanningAdapter,
                                connection_diagnostic, request_provider_json)
 from .schemas import ApiError, no_redirected_parents, public_text
+from .sqlite_schema import SchemaContract
 from .provider_credentials import LOCAL_NO_AUTH_REF, validate_credential_recipient
 
 
@@ -92,21 +92,10 @@ BEGIN SELECT RAISE(ABORT,'Immutable Web provider identity'); END;
 """
 
 
-def _schema_objects(connection):
-    return tuple(tuple(row) for row in connection.execute("""SELECT type,name,tbl_name,sql FROM sqlite_master
-        WHERE tbl_name IN ('provider_profiles','provider_profile_revisions',
-                           'provider_active_profile','provider_connection_tests')
-        AND name NOT LIKE 'sqlite_%' ORDER BY type,name"""))
-
-
-@lru_cache(maxsize=1)
-def _expected_schema():
-    reference = sqlite3.connect(":memory:")
-    try:
-        reference.executescript(_SCHEMA)
-        return _schema_objects(reference)
-    finally:
-        reference.close()
+PROVIDER_SCHEMA = SchemaContract((
+    "provider_profiles", "provider_profile_revisions",
+    "provider_active_profile", "provider_connection_tests",
+), _SCHEMA)
 
 
 def _insert_one(connection, statement, values):
@@ -419,11 +408,11 @@ class ProviderStore:
             no_redirected_parents(self.path)
             connection = self.connect()
             try:
-                existing = _schema_objects(connection)
-                if existing and existing != _expected_schema():
+                existing = PROVIDER_SCHEMA.objects(connection)
+                if existing and existing != PROVIDER_SCHEMA.expected:
                     raise ValueError("Unexpected provider schema")
                 connection.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
-                if _schema_objects(connection) != _expected_schema():
+                if not PROVIDER_SCHEMA.matches(connection):
                     raise ValueError("Unexpected provider schema")
                 connection.commit()
             except BaseException:

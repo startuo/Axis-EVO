@@ -3,14 +3,15 @@ from contextlib import closing, contextmanager
 import hashlib
 import json
 from pathlib import Path
-import sqlite3
 from uuid import uuid4
 
 from axis_evo.events import utc_now
 from .schemas import ApiError, strict_json
+from .sqlite_schema import SchemaContract
 
 SCHEMA = Path(__file__).with_name('migrations').joinpath('019_web_browser.sql').read_text(encoding='utf-8')
 TERMINAL = ('RESULT', 'REJECTED', 'UNKNOWN')
+_SCHEMA_CONTRACT = SchemaContract(('browser_operations', 'browser_operation_facts'), SCHEMA)
 
 
 def canonical(value):
@@ -38,21 +39,11 @@ def initialize(c):
     guard(c)
 
 
-def objects(c):
-    return tuple(tuple(r) for r in c.execute("SELECT type,name,tbl_name,sql FROM sqlite_master WHERE tbl_name IN "
-        "('browser_operations','browser_operation_facts') AND name NOT LIKE 'sqlite_%' ORDER BY type,name"))
-
-
 def guard(c):
-    reference = sqlite3.connect(':memory:')
-    try:
-        reference.executescript(SCHEMA)
-        if objects(c) != objects(reference):
-            raise ApiError('BROWSER_STORAGE_UNPREPARED', '请显式准备浏览器存储；不会自动更改现有数据库。', 503)
-        if c.execute("SELECT 1 FROM sqlite_temp_master WHERE name IN ('browser_operations','browser_operation_facts')").fetchone():
-            raise ApiError('BROWSER_STORAGE_REJECTED', '浏览器记录身份不一致。', 409)
-    finally:
-        reference.close()
+    if not _SCHEMA_CONTRACT.matches(c):
+        raise ApiError('BROWSER_STORAGE_UNPREPARED', '请显式准备浏览器存储；不会自动更改现有数据库。', 503)
+    if c.execute("SELECT 1 FROM sqlite_temp_master WHERE name IN ('browser_operations','browser_operation_facts')").fetchone():
+        raise ApiError('BROWSER_STORAGE_REJECTED', '浏览器记录身份不一致。', 409)
 
 
 @contextmanager

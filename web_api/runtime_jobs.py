@@ -1,6 +1,5 @@
 """Owned Web-only transactions for non-replayable worker admission."""
 from contextlib import contextmanager
-from functools import lru_cache
 from pathlib import Path
 import sqlite3
 from uuid import uuid4
@@ -8,6 +7,7 @@ from uuid import uuid4
 from axis_evo.events import utc_now
 from axis_evo.hashing import canonical_json_bytes
 from .schemas import ApiError, strict_json
+from .sqlite_schema import SchemaContract
 
 TABLES = ('runtime_jobs', 'runtime_dispatches', 'runtime_worker_claims', 'runtime_worker_observations')
 
@@ -27,18 +27,7 @@ def _sql():
     return sql
 
 
-def _objects(c):
-    return tuple(tuple(row) for row in c.execute("SELECT type,name,tbl_name,sql FROM main.sqlite_master WHERE tbl_name IN (?,?,?,?) AND name NOT LIKE 'sqlite_%' ORDER BY type,name", TABLES))
-
-
-@lru_cache(maxsize=1)
-def _expected():
-    c = sqlite3.connect(':memory:')
-    try:
-        c.executescript(_sql())
-        return _objects(c)
-    finally:
-        c.close()
+JOB_SCHEMA = SchemaContract(TABLES, _sql)
 
 
 def _unshadowed(c):
@@ -52,14 +41,14 @@ def initialize(c):
     _unshadowed(c)
     if c.execute('PRAGMA foreign_keys').fetchone()[0] != 1:
         raise sqlite3.IntegrityError('runtime jobs require foreign_keys=ON')
-    existing = _objects(c)
+    existing = JOB_SCHEMA.objects(c)
     if existing:
-        if existing != _expected():
+        if existing != JOB_SCHEMA.expected:
             raise sqlite3.IntegrityError('unexpected runtime job schema')
         return
     try:
         c.executescript('BEGIN IMMEDIATE;\n' + _sql())
-        if _objects(c) != _expected():
+        if not JOB_SCHEMA.matches(c):
             raise sqlite3.IntegrityError('unexpected runtime job schema')
         c.commit()
     except BaseException:

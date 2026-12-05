@@ -54,17 +54,17 @@ def existing_database(path):
 
 
 def require_provider_schema(c):
-    from .provider_store import _schema_objects, _expected_schema
-    if _schema_objects(c) != _expected_schema():
+    from .provider_store import PROVIDER_SCHEMA
+    if not PROVIDER_SCHEMA.matches(c):
         raise ValueError('Provider schema is missing or unexpected; explicit setup is required')
 
 
 def require_base_schema(c):
-    from .runtime_service import _schema_objects, _expected_schema
+    from .runtime_service import THREAD_SCHEMA
     from . import runtime_jobs
     require_provider_schema(c)
     runtime_jobs._unshadowed(c)
-    if _schema_objects(c) != _expected_schema() or runtime_jobs._objects(c) != runtime_jobs._expected():
+    if not THREAD_SCHEMA.matches(c) or not runtime_jobs.JOB_SCHEMA.matches(c):
         raise ValueError('Runtime schema is missing or unexpected; explicit setup is required')
 
 
@@ -122,13 +122,13 @@ def require_existing_runtime(config, workbench):
 
 
 def _initialize_metadata(providers):
-    from .runtime_service import _schema_objects, _expected_schema, _SCHEMA
+    from .runtime_service import THREAD_SCHEMA, _SCHEMA
     from . import runtime_jobs, conversation_store, evolution_store, feedback_store
     with closing(providers.connect()) as c:
-        existing = _schema_objects(c)
-        if existing and existing != _expected_schema():
+        existing = THREAD_SCHEMA.objects(c)
+        if existing and existing != THREAD_SCHEMA.expected:
             raise ValueError('Unexpected Runtime thread schema')
-        if existing and not runtime_jobs._objects(c) and c.execute('SELECT 1 FROM runtime_threads LIMIT 1').fetchone():
+        if existing and not runtime_jobs.JOB_SCHEMA.objects(c) and c.execute('SELECT 1 FROM runtime_threads LIMIT 1').fetchone():
             raise ValueError('Nonempty pre-job history requires a separately reviewed migration')
         try:
             c.executescript('BEGIN IMMEDIATE;'+_SCHEMA)
