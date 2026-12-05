@@ -602,7 +602,8 @@ class AgentService:
             fail('AGENT_CANCEL_INVALID','停止请求无效。')
         turn=self.store.get(tid,'turn')
         with self._lock:
-            if self._status(tid) not in TERMINAL:
+            if (self._status(tid) not in TERMINAL
+                    and not self.store.records('cancel', parent_id=tid, limit=1)):
                 self.store.append('cancel',{'reason':'USER_CANCELLED'},turn['workspaceId'],tid)
         return self.turn(tid)
 
