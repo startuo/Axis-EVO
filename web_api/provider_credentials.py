@@ -8,7 +8,7 @@ plaintext secrets to SQLite or JSON.
 from contextlib import suppress
 import ctypes
 from ctypes import wintypes
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hashlib
 import hmac
@@ -136,6 +136,16 @@ def _user_env_name(alias: str) -> str:
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec='seconds')
+
+
+@dataclass(frozen=True)
+class _PreparedKey:
+    alias: str
+    env: str
+    label: str
+    host: str
+    value: str = field(repr=False)
+    previous: dict | None = field(repr=False)
 
 
 class BackendCredentials:
@@ -279,48 +289,71 @@ class BackendCredentials:
                 })
             return items
 
-    def save_key(self, api_key: str, *, alias: str | None = None, label: str = '', host: str = '') -> dict:
+    def _require_user_vault(self):
         if not self._flexible:
             raise ApiError('CREDENTIAL_POLICY', 'Flexible credential storage is disabled.', 403)
+        if self._closed or self._backend is None:
+            raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Secure credential storage is unavailable.', 503)
+
+    def _prepare_key(self, api_key, alias, label, host):
+        self._require_user_vault()
         value = _key(api_key)
+        if alias is None:
+            slug = _SLUG_RE.sub('_', (host or label or 'custom').lower()).strip('_')[:24] or 'custom'
+            alias = f'key_{slug}_{uuid4().hex[:8]}'
+            if alias in self._user_refs:
+                raise ApiError('CREDENTIAL_REF_CHANGED', 'Credential reference is already in use. Retry.', 409)
+        if type(alias) is not str or not _ALIAS_RE.fullmatch(alias):
+            raise ApiError('INVALID_CREDENTIAL_REF', 'Invalid credential reference name.', 400)
+        identity = alias.lower()  # Windows credential targets are case-insensitive.
+        reserved = (LOCAL_NO_AUTH_REF, MANAGED_REF, *self.config.credentials)
+        if (any(ref.lower() == identity for ref in reserved)
+                or any(ref != alias and ref.lower() == identity for ref in self._user_refs)):
+            raise ApiError('INVALID_CREDENTIAL_REF', 'Credential reference name is reserved or already in use.', 400)
+        safe_label = public_text(label.strip(), 80) if label and label.strip() else alias
+        safe_host = public_text(host.strip(), 120) if host and host.strip() else ''
+        metadata = (label, host, alias, safe_label, safe_host)
+        known = [value, *(os.environ.get(env) for env in self.live_credentials().values())]
+        if any(secret and any(secret in item for item in metadata) for secret in known):
+            raise ApiError('SENSITIVE_INPUT', 'Credential metadata contains a configured API key.', 400)
+        return _PreparedKey(alias, _user_env_name(alias), safe_label, safe_host, value, self._user_refs.get(alias))
+
+    def prepare_inline_key(self, api_key, *, preferred_alias, label, host):
+        """Resolve the intended reference for profile validation without writing the vault."""
         with _LOCK:
-            if self._closed or self._backend is None:
-                raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Secure credential storage is unavailable.', 503)
-            if alias is not None:
-                if type(alias) is not str or not _ALIAS_RE.fullmatch(alias) or alias == LOCAL_NO_AUTH_REF:
-                    raise ApiError('INVALID_CREDENTIAL_REF', 'Invalid credential reference name.', 400)
-                target_alias = alias
-            else:
-                slug = _SLUG_RE.sub('_', (host or label or 'custom').lower()).strip('_')[:24] or 'custom'
-                target_alias = f'key_{slug}_{uuid4().hex[:8]}'
-            safe_label = public_text(label.strip(), 80) if label and label.strip() else target_alias
-            safe_host = public_text(host.strip(), 120) if host and host.strip() else ''
-            metadata = (label, host, target_alias, safe_label, safe_host)
-            known = [value, *(os.environ.get(env) for env in self.live_credentials().values())]
-            if any(secret and any(secret in item for item in metadata) for secret in known):
-                raise ApiError('SENSITIVE_INPUT', 'Credential metadata contains a configured API key.', 400)
-            env = _user_env_name(target_alias)
+            existing = preferred_alias if type(preferred_alias) is str and preferred_alias in self._user_refs else None
+            return self._prepare_key(api_key, existing, label, host)
+
+    def save_prepared_key(self, pending: _PreparedKey) -> dict:
+        with _LOCK:
+            self._require_user_vault()
+            if self._user_refs.get(pending.alias) is not pending.previous:
+                raise ApiError('CREDENTIAL_REF_CHANGED', 'The credential reference changed. Retry with the current reference.', 409)
             try:
-                self._backend.set_password(self._service, target_alias, value)
-                verified = self._backend.get_password(self._service, target_alias)
-                if verified is None or not hmac.compare_digest(verified, value):
+                self._backend.set_password(self._service, pending.alias, pending.value)
+                verified = self._backend.get_password(self._service, pending.alias)
+                if verified is None or not hmac.compare_digest(verified, pending.value):
                     raise ValueError('Storage verification failed')
             except Exception:
                 raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Credential storage could not be confirmed.', 503) from None
-            os.environ[env] = value
-            self._owned_user_envs[env] = value
-            self._user_refs[target_alias] = {
-                'env': env,
-                'label': safe_label,
-                'host': safe_host,
+            os.environ[pending.env] = pending.value
+            self._owned_user_envs[pending.env] = pending.value
+            self._user_refs[pending.alias] = {
+                'env': pending.env,
+                'label': pending.label,
+                'host': pending.host,
                 'updatedAt': _now_iso(),
             }
             self._persist_index(self._user_refs)
             return {
-                'credentialRef': target_alias,
+                'credentialRef': pending.alias,
                 'configured': True,
                 'storage': self._storage_label,
             }
+
+    def save_key(self, api_key: str, *, alias: str | None = None, label: str = '', host: str = '') -> dict:
+        with _LOCK:
+            return self.save_prepared_key(self._prepare_key(api_key, alias, label, host))
 
     def save_user_credential(self, body: dict) -> dict:
         if type(body) is not dict or 'apiKey' not in body:
@@ -359,6 +392,8 @@ class BackendCredentials:
             env = meta['env']
             if os.environ.get(env) == self._owned_user_envs.pop(env, None):
                 os.environ.pop(env, None)
+            # Fence prepared rotations even when the index update needs a retry.
+            self._user_refs[alias] = dict(meta)
             remaining = {ref: info for ref, info in self._user_refs.items() if ref != alias}
             self._persist_index(remaining)
             self._user_refs = remaining

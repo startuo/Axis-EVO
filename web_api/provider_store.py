@@ -368,23 +368,24 @@ class ProviderStore:
             return self.credential_manager.live_credentials()
         return dict(self.config.credentials)
 
-    def _validated(self, body, *, stored=False):
+    def _validated(self, body, *, stored=False, pending=None):
         try:
-            value = _configuration(body, self.config, stored=stored, credential_map=self._credential_map())
+            creds = self._credential_map()
+            if pending is not None:
+                creds[pending.alias] = pending.env
+            value = _configuration(body, self.config, stored=stored, credential_map=creds)
             for field in value.values():
                 if type(field) is str:
-                    self.check_text(field)
+                    self.check_text(field, pending=pending)
             raw = canonical_json_bytes(value).decode("utf-8")
-            self.check_text(raw)
+            self.check_text(raw, pending=pending)
             return raw, hashlib.sha256(raw.encode("utf-8")).hexdigest()
         except (ValueError, TypeError, KeyError, UnicodeError):
             raise ApiError("INVALID_PROVIDER_PROFILE", "The provider profile violates the backend policy.") from None
 
     def _prepare_inline_key(self, body, *, previous_ref=None):
-        if type(body) is not dict:
-            return body
-        if not self.config.flexible_providers:
-            return body
+        if type(body) is not dict or not self.config.flexible_providers:
+            return body, None
         clean = dict(body)
         raw_key = clean.pop('apiKey', None)
         if raw_key is not None and type(raw_key) is str and raw_key.strip():
@@ -396,19 +397,15 @@ class ProviderStore:
                 host = urlsplit(endpoint_str.strip()).hostname or ''
             except Exception:
                 host = ''
-            reuse_alias = None
-            user_ids = {item['id'] for item in self.credential_manager.list_user_refs()}
-            candidate_ref = clean.get('credentialRef') or previous_ref
-            if isinstance(candidate_ref, str) and candidate_ref in user_ids:
-                reuse_alias = candidate_ref
-            saved = self.credential_manager.save_key(
+            pending = self.credential_manager.prepare_inline_key(
                 raw_key.strip(),
-                alias=reuse_alias,
+                preferred_alias=clean.get('credentialRef') or previous_ref,
                 label=str(clean.get('name') or host or 'API Key')[:80],
                 host=host,
             )
-            clean['credentialRef'] = saved['credentialRef']
-        elif not clean.get('credentialRef'):
+            clean['credentialRef'] = pending.alias
+            return clean, pending
+        if not clean.get('credentialRef'):
             if previous_ref:
                 clean['credentialRef'] = previous_ref
             else:
@@ -419,7 +416,7 @@ class ProviderStore:
                     host = ''
                 if is_loopback_host(host):
                     clean['credentialRef'] = LOCAL_NO_AUTH_REF
-        return clean
+        return clean, None
 
     @staticmethod
     def _identity(profile_id, revision=None):
@@ -521,8 +518,8 @@ class ProviderStore:
             connection.close()
 
     def create(self, body):
-        prepared = self._prepare_inline_key(body)
-        raw, digest = self._validated(prepared)
+        prepared, pending = self._prepare_inline_key(body)
+        raw, digest = self._validated(prepared, pending=pending)
         profile_id, created_at = "provider_" + uuid4().hex, _now()
         connection = self.connect()
         try:
@@ -536,6 +533,8 @@ class ProviderStore:
             _insert_one(connection, """INSERT INTO provider_profile_revisions
                 (profile_id,revision,config_json,config_sha256,created_at) VALUES (?,1,?,?,?)""",
                 (profile_id, raw, digest, created_at))
+            if pending is not None:
+                self.credential_manager.save_prepared_key(pending)
             result = self._load(connection, profile_id, 1)
             connection.commit()
             return result
@@ -547,11 +546,6 @@ class ProviderStore:
 
     def edit(self, profile_id, body):
         self._identity(profile_id)
-        existing_ref = None
-        if self.config.flexible_providers:
-            existing_ref = self.get(profile_id).get("credentialRef")
-        prepared = self._prepare_inline_key(body, previous_ref=existing_ref)
-        raw, digest = self._validated(prepared)
         connection = self.connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
@@ -560,9 +554,13 @@ class ProviderStore:
             revision = previous["revision"] + 1
             if revision > MAX_PROFILE_REVISIONS:
                 raise ApiError("PROVIDER_LIMIT", "The provider revision limit has been reached.", 409)
+            prepared, pending = self._prepare_inline_key(body, previous_ref=previous["credentialRef"])
+            raw, digest = self._validated(prepared, pending=pending)
             _insert_one(connection, """INSERT INTO provider_profile_revisions
                 (profile_id,revision,config_json,config_sha256,created_at) VALUES (?,?,?,?,?)""",
                 (profile_id, revision, raw, digest, _now()))
+            if pending is not None:
+                self.credential_manager.save_prepared_key(pending)
             result = self._load(connection, profile_id, revision)
             connection.commit()
             return result
@@ -678,13 +676,13 @@ class ProviderStore:
         except (ApiError, KeyError, TypeError, ValueError):
             raise ApiError("PROVIDER_INTEGRITY", "The selected provider revision cannot be used.", 409) from None
 
-    def check_text(self, text):
+    def check_text(self, text, *, pending=None):
         """Reject known configured credentials and obvious secret-shaped input.
 
         Only approved credential environment names are inspected. This bounded
         admission check is not a comprehensive secret-discovery guarantee.
         """
-        if sensitive_input(text, tuple(self._credential_map().values())):
+        if sensitive_input(text, tuple(self._credential_map().values())) or (pending is not None and pending.value in text):
             raise ApiError("SENSITIVE_INPUT", "Sensitive input is unavailable to the Web runtime.")
 
     def discover_ad_hoc(self, body):
