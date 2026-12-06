@@ -8,6 +8,14 @@ import sqlite3
 from .schemas import ApiError, MAX_DATABASE_BYTES, no_redirected_parents
 
 
+def has_temporary_objects(connection: sqlite3.Connection, names: tuple[str, ...]) -> bool:
+    """Use SQLite identifier matching when checking reserved names in TEMP."""
+    placeholders = ', '.join('?' for _ in names)
+    return connection.execute(
+        f'SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN ({placeholders})', names,
+    ).fetchone() is not None
+
+
 class SchemaContract:
     def __init__(self, tables: tuple[str, ...], ddl: str | Callable[[], str]):
         self._tables = tables
@@ -31,6 +39,9 @@ class SchemaContract:
 
     def matches(self, connection: sqlite3.Connection) -> bool:
         return self.objects(connection) == self.expected
+
+    def has_temporary_objects(self, connection: sqlite3.Connection, *additional_names: str) -> bool:
+        return has_temporary_objects(connection, self._tables + additional_names)
 
 
 @contextmanager

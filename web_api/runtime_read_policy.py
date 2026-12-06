@@ -46,8 +46,7 @@ _SCHEMA_CONTRACT = SchemaContract(TABLES, _sql)
 
 def guard(c):
     runtime_jobs.require_unshadowed(c)
-    if (c.execute('SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN (?,?,?,?)', TABLES).fetchone()
-            or not _SCHEMA_CONTRACT.matches(c)):
+    if _SCHEMA_CONTRACT.has_temporary_objects(c) or not _SCHEMA_CONTRACT.matches(c):
         _error()
 
 

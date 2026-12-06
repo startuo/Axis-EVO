@@ -42,7 +42,7 @@ def initialize(c):
 def guard(c):
     if not _SCHEMA_CONTRACT.matches(c):
         raise ApiError('BROWSER_STORAGE_UNPREPARED', '请显式准备浏览器存储；不会自动更改现有数据库。', 503)
-    if c.execute("SELECT 1 FROM sqlite_temp_master WHERE name IN ('browser_operations','browser_operation_facts')").fetchone():
+    if _SCHEMA_CONTRACT.has_temporary_objects(c):
         raise ApiError('BROWSER_STORAGE_REJECTED', '浏览器记录身份不一致。', 409)
 
 

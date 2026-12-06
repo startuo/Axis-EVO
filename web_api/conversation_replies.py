@@ -75,7 +75,7 @@ _SCHEMA_CONTRACT = SchemaContract(TABLES, _sql)
 
 def reply_guard(c):
     conversations.guard(c)
-    if c.execute('SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN (?,?,?)', TABLES).fetchone():
+    if _SCHEMA_CONTRACT.has_temporary_objects(c):
         raise sqlite3.IntegrityError('TEMP reply fact shadowing rejected')
     if not _SCHEMA_CONTRACT.matches(c):
         _error()

@@ -44,7 +44,7 @@ def available(c):
 def guard(c):
     if not _SCHEMA_CONTRACT.matches(c):
         fail('WORKSPACE_STORAGE_UNPREPARED', '请显式升级工作区存储后再使用交付物。', 503)
-    if c.execute("SELECT 1 FROM sqlite_temp_master WHERE name IN ('workspace_drafts','workspace_deliveries','workspace_delivery_facts')").fetchone():
+    if _SCHEMA_CONTRACT.has_temporary_objects(c):
         fail('WORKSPACE_STORAGE_REJECTED', '工作区记录身份不一致。')
 
 

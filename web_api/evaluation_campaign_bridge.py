@@ -9,13 +9,16 @@ from axis_evo.skill_binding import _read_snapshot
 from axis_evo.skill_trust import _comparison, _assessment_fact
 from axis_evo.skill_evolution_policy import evaluate_evolution_gate
 
+from .sqlite_schema import has_temporary_objects
+
 
 def campaign_policy_enabled(connection):
     names = tuple(TABLES)
     marks = ','.join('?' for _ in names)
-    objects = connection.execute(f'SELECT 1 FROM main.sqlite_master WHERE tbl_name IN ({marks})', names).fetchall()
-    shadows = connection.execute(f'SELECT 1 FROM temp.sqlite_master WHERE name IN ({marks})', names).fetchall()
-    if not objects and not shadows:
+    objects = connection.execute(
+        f'SELECT 1 FROM main.sqlite_master WHERE tbl_name COLLATE NOCASE IN ({marks})', names,
+    ).fetchone()
+    if not objects and not has_temporary_objects(connection, names):
         return False
     _guard_schema(connection)
     if not connection.execute('SELECT 1 FROM main.evaluation_policy_scopes').fetchone():

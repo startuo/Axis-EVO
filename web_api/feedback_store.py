@@ -20,8 +20,7 @@ _SCHEMA_CONTRACT = SchemaContract(('web_feedback_facts',), lambda: _SQL.read_tex
 
 
 def guard(c):
-    if (c.execute("SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN "
-            "('web_feedback_facts','runtime_threads')").fetchone() or not _SCHEMA_CONTRACT.matches(c)):
+    if _SCHEMA_CONTRACT.has_temporary_objects(c, 'runtime_threads') or not _SCHEMA_CONTRACT.matches(c):
         raise ValueError('Explicit feedback schema setup is required; incompatible schemas are rejected')
 
 

@@ -46,8 +46,7 @@ _SCHEMA_CONTRACT = SchemaContract(TABLES, _sql)
 
 
 def unshadowed(c):
-    names=(*TABLES,'runtime_threads','runtime_jobs','runtime_dispatches')
-    if c.execute('SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN ('+','.join('?' for _ in names)+')',names).fetchone():
+    if _SCHEMA_CONTRACT.has_temporary_objects(c, 'runtime_threads', 'runtime_jobs', 'runtime_dispatches'):
         raise sqlite3.IntegrityError('TEMP conversation fact shadowing rejected')
 
 

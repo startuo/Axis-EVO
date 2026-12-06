@@ -31,7 +31,7 @@ JOB_SCHEMA = SchemaContract(TABLES, _sql)
 
 
 def require_unshadowed(c):
-    if c.execute("SELECT 1 FROM temp.sqlite_master WHERE name COLLATE NOCASE IN (?,?,?,?,?)", (*TABLES, 'runtime_threads')).fetchone():
+    if JOB_SCHEMA.has_temporary_objects(c, 'runtime_threads'):
         raise sqlite3.IntegrityError('TEMP runtime fact shadowing rejected')
 
 
