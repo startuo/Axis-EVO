@@ -70,20 +70,23 @@ const nodeBuiltins = new Set(builtinModules);
 const violations = [];
 
 for (const { file, options } of files) {
+  const sourceName = name(file);
+  const renderer = sourceName.startsWith('web/src/');
   const source = ts.createSourceFile(file, ts.sys.readFile(file), ts.ScriptTarget.Latest, true);
   function visit(node) {
     const specifier = importSpecifier(node);
     if (specifier && ts.isStringLiteralLike(specifier)) {
-      const sourceName = name(file);
       const [namespace] = specifier.text.split('/');
-      if (sourceName.startsWith('web/src/') && (
-        namespace === 'electron' || specifier.text.startsWith('node:') || nodeBuiltins.has(namespace)
-      )) {
+      const resolved = ts.resolveModuleName(specifier.text, file, options, ts.sys).resolvedModule;
+      const destination = resolved && resolve(resolved.resolvedFileName);
+      const desktopPackage = specifier.text === '@axis/desktop' || specifier.text.startsWith('@axis/desktop/');
+      const desktopSource = destination && key(name(destination)).startsWith('apps/desktop/');
+      if (renderer && (namespace === 'electron' || specifier.text.startsWith('node:')
+          || nodeBuiltins.has(namespace) || desktopPackage || desktopSource)) {
         const { line } = source.getLineAndCharacterOfPosition(specifier.getStart(source));
         violations.push(`${sourceName}:${line + 1}: renderer import of ${specifier.text}`);
       }
-      const resolved = ts.resolveModuleName(specifier.text, file, options, ts.sys).resolvedModule;
-      const target = resolved && local.get(key(resolve(resolved.resolvedFileName)));
+      const target = destination && local.get(key(destination));
       if (target) graph.get(sourceName).add(target);
     }
     ts.forEachChild(node, visit);
