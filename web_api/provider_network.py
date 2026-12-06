@@ -1,9 +1,8 @@
-"""Administrator-authorized CONNECT routing, with official-host verified TLS.
+"""Provider HTTP transports for strict and flexible runtime modes.
 
-The proxy is trusted to honor CONNECT to a pinned public IP or an explicitly
-supported official host; its ultimate network peer is not independently observed.
-No proxy env discovery, gateway rewrite, redirects, retries or credential headers
-are used for CONNECT. Direct legacy profiles remain a separate transport.
+Strict routing trusts the administrator's proxy to honor CONNECT to a pinned
+public IP or an explicitly supported official host. Flexible routing can use
+system proxy discovery. Both verify provider TLS for HTTPS endpoints.
 """
 from dataclasses import dataclass, field
 import http.client
@@ -196,6 +195,9 @@ class FlexibleHTTPPlanningAdapter:
         default_port = 443 if parsed.scheme == 'https' else 80
         port = parsed.port or default_port
         proxy_url = _resolve_proxy_url(self.proxy_spec, parsed)
+        if proxy_url and urlsplit(proxy_url).scheme != 'http':
+            # These connectors speak plain HTTP to the proxy, including CONNECT.
+            raise PlanningTransportError('endpoint_policy')
         if parsed.scheme == 'https':
             if proxy_url:
                 return _FlexibleProxyHTTPSConnection(proxy_url, host, port, self.timeout_seconds)
