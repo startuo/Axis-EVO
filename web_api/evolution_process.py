@@ -1,5 +1,5 @@
 """Supervise bounded Skill evolution subprocesses and their observed exits."""
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 import os
 from pathlib import Path
 import subprocess
@@ -27,10 +27,35 @@ class EvolutionSupervisor:
             process = self.active.get(identity)
         return bool(process and process.poll() is None)
 
-    def submit(self, project, identity, phase='generation'):
-        if self.closed or not self.slots.acquire(blocking=False):
-            raise ApiError('EVOLUTION_BUSY', 'The bounded evolution worker queue is full; no model call was retried.', 429)
-        return self.pool.submit(self._watch, project, identity, phase)
+    def submit(self, project, record_intent, phase='generation'):
+        """Admit a worker before recording an intent, then require commit before launch."""
+        committed = Future()
+        with self.lock:
+            if self.closed or not self.slots.acquire(blocking=False):
+                raise ApiError('EVOLUTION_BUSY', 'The bounded evolution worker queue is unavailable.', 429)
+            try:
+                queued = self.pool.submit(self._watch_committed, project, committed, phase)
+            except BaseException as error:
+                committed.cancel()
+                self.slots.release()
+                if isinstance(error, RuntimeError):
+                    raise ApiError('EVOLUTION_BUSY', 'The bounded evolution worker queue is unavailable.', 429) from error
+                raise
+            queued.add_done_callback(lambda _: self.slots.release())
+            try:
+                intent = record_intent()
+                committed.set_result(intent['id'])
+            except BaseException:
+                committed.cancel()
+                raise
+            return intent
+
+    def _watch_committed(self, project, committed, phase):
+        try:
+            identity = committed.result()
+        except CancelledError:
+            return
+        self._watch(project, identity, phase)
 
     def _watch(self, project, identity, phase):
         service, process = self.service, None
@@ -50,9 +75,11 @@ class EvolutionSupervisor:
             env['PYTHONPATH'] = str(root / 'src') + os.pathsep + str(root)
             command = [sys.executable, '-m', 'web_api.evolution_worker',
                        str(runtime._supervisor.descriptor), project, identity, phase]
-            process = managed_popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=os.name != 'nt')
             with self.lock:
+                if self.closed:
+                    return
+                process = managed_popen(command, cwd=root, env=env, stdin=subprocess.DEVNULL,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=os.name != 'nt')
                 self.active[identity] = process
             service._insert(project, 'PROCESS_OBSERVATION', {'event': 'START_OBSERVED', 'pid': process.pid,
                 'worker': worker, 'phase': phase}, parent=identity, slot=worker + '-start')
@@ -72,12 +99,14 @@ class EvolutionSupervisor:
             if process is not None and process.poll() is None:
                 terminate_tree(process)
         finally:
-            if process is not None:
-                close_process_job(process)
-            with self.lock:
-                self.active.pop(identity, None)
-            self.slots.release()
+            try:
+                if process is not None:
+                    close_process_job(process)
+            finally:
+                with self.lock:
+                    self.active.pop(identity, None)
 
     def close(self):
-        self.closed = True
+        with self.lock:
+            self.closed = True
         self.pool.shutdown(wait=True, cancel_futures=True)

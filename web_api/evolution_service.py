@@ -299,19 +299,22 @@ class EvolutionService:
                     constraint='Draft reusable instructions as an untrusted new candidate. One success does not prove reusability.')
             request = build_revision_request(card, evidence_ids, evidence,
                 improvement, profile)
-            generation = self._insert(project_id, 'GENERATION_INTENT', {
-                'caseId': case.data['case_id'], 'caseSha256': case.fact_sha256,
-                'sourceSkillRef': card.ref.to_dict(), 'sourceCardSha256': sha256(card.canonical_bytes()),
-                'evidenceManifestSha256': digest(evidence), 'provider': profile,
-                'effectiveWireParameters': {'model': profile['modelId'], 'stream': False, 'n': 1},
-                'requestJson': request, 'requestSha256': sha256(request.encode('utf-8')),
-                'revisionPolicy': REVISION_POLICY}, identity='generation_' + uuid4().hex,
-                parent=case_id, slot='generation_' + uuid4().hex)
-            if start:
-                if self._supervisor is None:
-                    raise ApiError('GENERATION_NOT_DISPATCHED', 'This injected test service requires an explicit worker call.', 409)
-                self._supervisor.submit(project_id, generation['id'])
-            return generation
+
+            def record_intent():
+                return self._insert(project_id, 'GENERATION_INTENT', {
+                    'caseId': case.data['case_id'], 'caseSha256': case.fact_sha256,
+                    'sourceSkillRef': card.ref.to_dict(), 'sourceCardSha256': sha256(card.canonical_bytes()),
+                    'evidenceManifestSha256': digest(evidence), 'provider': profile,
+                    'effectiveWireParameters': {'model': profile['modelId'], 'stream': False, 'n': 1},
+                    'requestJson': request, 'requestSha256': sha256(request.encode('utf-8')),
+                    'revisionPolicy': REVISION_POLICY}, identity='generation_' + uuid4().hex,
+                    parent=case_id, slot='generation_' + uuid4().hex)
+
+            if not start:
+                return record_intent()
+            if self._supervisor is None:
+                raise ApiError('GENERATION_NOT_DISPATCHED', 'This injected test service requires an explicit worker call.', 409)
+            return self._supervisor.submit(project_id, record_intent)
 
     def generate_once(self, project_id, generation_id):
         with boundary():

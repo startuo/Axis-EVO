@@ -89,26 +89,29 @@ class EvolutionGovernance:
         card = self.candidate(project, case, body['candidateReceiptId'])
         origin, _, _, _ = self.s._case(project, case)
         profile = origin['body']['provider']
-        campaign = {}
-        with self.s.core(project) as c:
-            if SkillManager(c).get_current_state(card.skill_id, card.skill_version) != 'SHADOW':
-                raise ValueError('Evaluation requires the exact SHADOW candidate')
-            governance = _governance(c)
-            if governance is None:
-                raise ValueError('A backend-provisioned closed governance suite is required')
-            _bounded_suite(c, governance.data['policy']['suite_id'])
-            from .evaluation_campaign_bridge import campaign_policy_enabled, prepare_campaign
-            if self.s._load(project, body['candidateReceiptId'])['kind'] == 'CANDIDATE_RECEIPT' and campaign_policy_enabled(c):
-                campaign = prepare_campaign(self.s, c, profile, card)
-        operation = self.s._insert(project, 'OP_INTENT', {'action': 'evaluate', **body,
-            'provider': profile, 'suiteId': governance.data['policy']['suite_id'],
-            'suiteSha256': governance.data['policy']['suite_sha256'], **campaign}, parent=case,
-            slot='evaluate-' + body['candidateReceiptId'])
-        if start:
-            if self.s._supervisor is None:
-                raise ApiError('EVALUATION_NOT_DISPATCHED', 'The injected service requires an explicit worker call.', 409)
-            self.s._supervisor.submit(project, operation['id'], 'evaluation')
-        return operation
+
+        def record_intent():
+            campaign = {}
+            with self.s.core(project) as c:
+                if SkillManager(c).get_current_state(card.skill_id, card.skill_version) != 'SHADOW':
+                    raise ValueError('Evaluation requires the exact SHADOW candidate')
+                governance = _governance(c)
+                if governance is None:
+                    raise ValueError('A backend-provisioned closed governance suite is required')
+                _bounded_suite(c, governance.data['policy']['suite_id'])
+                from .evaluation_campaign_bridge import campaign_policy_enabled, prepare_campaign
+                if self.s._load(project, body['candidateReceiptId'])['kind'] == 'CANDIDATE_RECEIPT' and campaign_policy_enabled(c):
+                    campaign = prepare_campaign(self.s, c, profile, card)
+            return self.s._insert(project, 'OP_INTENT', {'action': 'evaluate', **body,
+                'provider': profile, 'suiteId': governance.data['policy']['suite_id'],
+                'suiteSha256': governance.data['policy']['suite_sha256'], **campaign}, parent=case,
+                slot='evaluate-' + body['candidateReceiptId'])
+
+        if not start:
+            return record_intent()
+        if self.s._supervisor is None:
+            raise ApiError('EVALUATION_NOT_DISPATCHED', 'The injected service requires an explicit worker call.', 409)
+        return self.s._supervisor.submit(project, record_intent, 'evaluation')
 
     def evaluate(self, project, operation_id):
         operation = self.s._load(project, operation_id, 'OP_INTENT')
