@@ -295,6 +295,15 @@ class BackendCredentials:
         if self._closed or self._backend is None:
             raise ApiError('CREDENTIAL_STORE_UNAVAILABLE', 'Secure credential storage is unavailable.', 503)
 
+    def _require_available_alias(self, alias):
+        if type(alias) is not str or not _ALIAS_RE.fullmatch(alias):
+            raise ApiError('INVALID_CREDENTIAL_REF', 'Invalid credential reference name.', 400)
+        identity = alias.lower()  # Windows credential targets are case-insensitive.
+        reserved = (LOCAL_NO_AUTH_REF, MANAGED_REF, *self.config.credentials)
+        if (any(ref.lower() == identity for ref in reserved)
+                or any(ref != alias and ref.lower() == identity for ref in self._user_refs)):
+            raise ApiError('INVALID_CREDENTIAL_REF', 'Credential reference name is reserved or already in use.', 400)
+
     def _prepare_key(self, api_key, alias, label, host):
         self._require_user_vault()
         value = _key(api_key)
@@ -303,13 +312,7 @@ class BackendCredentials:
             alias = f'key_{slug}_{uuid4().hex[:8]}'
             if alias in self._user_refs:
                 raise ApiError('CREDENTIAL_REF_CHANGED', 'Credential reference is already in use. Retry.', 409)
-        if type(alias) is not str or not _ALIAS_RE.fullmatch(alias):
-            raise ApiError('INVALID_CREDENTIAL_REF', 'Invalid credential reference name.', 400)
-        identity = alias.lower()  # Windows credential targets are case-insensitive.
-        reserved = (LOCAL_NO_AUTH_REF, MANAGED_REF, *self.config.credentials)
-        if (any(ref.lower() == identity for ref in reserved)
-                or any(ref != alias and ref.lower() == identity for ref in self._user_refs)):
-            raise ApiError('INVALID_CREDENTIAL_REF', 'Credential reference name is reserved or already in use.', 400)
+        self._require_available_alias(alias)
         safe_label = public_text(label.strip(), 80) if label and label.strip() else alias
         safe_host = public_text(host.strip(), 120) if host and host.strip() else ''
         metadata = (label, host, alias, safe_label, safe_host)
@@ -329,6 +332,7 @@ class BackendCredentials:
             self._require_user_vault()
             if self._user_refs.get(pending.alias) is not pending.previous:
                 raise ApiError('CREDENTIAL_REF_CHANGED', 'The credential reference changed. Retry with the current reference.', 409)
+            self._require_available_alias(pending.alias)
             try:
                 self._backend.set_password(self._service, pending.alias, pending.value)
                 verified = self._backend.get_password(self._service, pending.alias)
