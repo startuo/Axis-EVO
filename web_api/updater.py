@@ -9,11 +9,11 @@ from pathlib import Path
 import re
 import sqlite3
 import stat
+from tempfile import mkdtemp
 from threading import RLock
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
-from uuid import uuid4
 
 from .release_meta import RELEASE, RELEASES
 from .schemas import ApiError, no_redirected_parents, strict_json
@@ -151,8 +151,7 @@ def _backup_databases(state, version_tuple):
     root.mkdir(parents=True,exist_ok=True)
     suffix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     name = 'pre-update-' + '.'.join(map(str,version_tuple)) + '-' + suffix
-    temporary = _checked(root / ('.' + name + '-' + uuid4().hex))
-    temporary.mkdir()
+    temporary = Path(mkdtemp(prefix='.pre-update-', dir=_checked(root)))
     try:
         for path in paths:
             if not path.exists():
