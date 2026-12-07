@@ -146,7 +146,7 @@ def _verify(path, manifest):
 
 def _backup_databases(state, version_tuple):
     data = state / 'data'
-    paths = [_checked(data / name) for name in ('agent.sqlite3','memory.sqlite3')]
+    paths = [_checked(data / name) for name in ('agent.sqlite3', 'memory.sqlite3', 'runtime.sqlite3')]
     root = _checked(data / 'backups')
     root.mkdir(parents=True,exist_ok=True)
     suffix = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
