@@ -420,7 +420,11 @@ class AgentEvolution:
         return {**record['payload'], 'id': record['id'], 'gatePolicyId': POLICY_ID}
 
     def set_policy(self, workspace_id, body):
-        return self.save_policy(workspace_id, self.prepare_policy(body))
+        with self._authority_lock:
+            if type(body) is dict and body.keys() == {'mode'}:
+                current = self.get_policy(workspace_id)
+                body = {key: current[key] for key in POLICY_FIELDS} | body
+            return self.save_policy(workspace_id, self.prepare_policy(body))
 
     def _task(self, workspace_id, turn_id):
         task = self.task_reader(turn_id)

@@ -139,11 +139,13 @@ class AgentWorkspaces:
 
     def settings_change(self, workspace_id, body):
         current = self.get(workspace_id)['policy']
-        required = {'writeMode','evolutionMode','style'}
-        options = {'stallReadSteps','verifierMode','memoryMode'}
-        if (type(body) is not dict or not required <= body.keys() <= required | options
-                or body['writeMode'] not in ('read','write') or body['evolutionMode'] not in WORKSPACE_EVOLUTION_MODES
-                or body['style'] not in ('concise','balanced','detailed')):
+        legacy = {'writeMode', 'evolutionMode', 'style'}
+        allowed = legacy | {'stallReadSteps', 'verifierMode', 'memoryMode'}
+        if (type(body) is not dict or not body or not body.keys() <= allowed
+                or ('writeMode' in body and body['writeMode'] not in ('read', 'write'))
+                or ('style' in body and body['style'] not in ('concise', 'balanced', 'detailed'))
+                or ('evolutionMode' in body and (not legacy <= body.keys()
+                                                 or body['evolutionMode'] not in WORKSPACE_EVOLUTION_MODES))):
             fail('WORKSPACE_POLICY_INVALID', '工作区策略无效。')
         if 'stallReadSteps' in body and (type(body['stallReadSteps']) is not int or not 4 <= body['stallReadSteps'] <= 16):
             fail('WORKSPACE_POLICY_INVALID', '只读停滞窗口须为4至16步。')

@@ -130,13 +130,14 @@ class AgentService:
     def settings(self,wid,body):
         with self._lock:
             changes = self.workspaces.settings_change(wid, body)
-            policy = self.evolution.get_policy(wid)
-            mode = body['evolutionMode'].upper()
             evolution = None
-            if policy['mode'] != mode:
-                evolution = self.evolution.prepare_policy({
-                    **{key: policy[key] for key in POLICY_FIELDS}, 'mode': mode,
-                })
+            if 'evolutionMode' in body:
+                policy = self.evolution.get_policy(wid)
+                mode = body['evolutionMode'].upper()
+                if policy['mode'] != mode:
+                    evolution = self.evolution.prepare_policy({
+                        **{key: policy[key] for key in POLICY_FIELDS}, 'mode': mode,
+                    })
             if changes is not None:
                 self.workspaces.save_settings(wid, changes)
             if body.get('memoryMode') == 'disabled':

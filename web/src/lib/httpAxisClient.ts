@@ -172,21 +172,18 @@ export class HttpAxisClient implements AxisClient {
       }
       case 'workspace.setMode': {
         const wid = text(params.workspaceId);
-        const policy = await this.workspacePolicy(wid);
         return this.updateWorkspace(await this.post(`${workspaceRoute(wid)}/settings`,
-          { ...policy, writeMode: this.workspaceWriteMode(params.mode) }));
+          { writeMode: this.workspaceWriteMode(params.mode) }));
       }
       case 'workspace.setVerifier': {
         const wid = text(params.workspaceId);
-        const policy = await this.workspacePolicy(wid);
         return this.updateWorkspace(await this.post(`${workspaceRoute(wid)}/settings`,
-          { ...policy, verifierMode: params.mode }));
+          { verifierMode: params.mode }));
       }
       case 'workspace.setMemoryMode': {
         const wid = text(params.workspaceId);
-        const policy = await this.workspacePolicy(wid);
         return this.updateWorkspace(await this.post(`${workspaceRoute(wid)}/settings`,
-          { ...policy, memoryMode: params.mode }));
+          { memoryMode: params.mode }));
       }
       case 'profile.list':
         return this.assignProfiles((await this.get(PROVIDERS)).profiles);
@@ -468,14 +465,6 @@ export class HttpAxisClient implements AxisClient {
     return value;
   }
 
-  private async workspacePolicy(wid: string): Promise<RecordValue> {
-    const { workspaces } = await this.get(`${AGENT}/state`);
-    const selected = array(workspaces).map(object).find((entry) => entry.id === wid);
-    if (!selected) return fail('WORKSPACE_NOT_AUTHORIZED', '工作区未授权。');
-    const policy = object(selected.policy);
-    return { writeMode: policy.writeMode, evolutionMode: policy.evolutionMode, style: policy.style };
-  }
-
   private workspaceWriteMode(value: unknown): 'read' | 'write' {
     if (value === 'read-only') return 'read';
     if (value === 'workspace-write') return 'write';
@@ -663,10 +652,7 @@ export class HttpAxisClient implements AxisClient {
   private async setSkillPolicy(params: RecordValue): Promise<RecordValue> {
     const wid = this.chooseWorkspace(params);
     const path = `${workspaceRoute(wid)}/evolution/policy`;
-    const previous = object((await this.get(`${workspaceRoute(wid)}/evolution`)).policy);
-    const value = await this.post(path, { mode: text(params.policy).toUpperCase(),
-      revisionProfileId: previous.revisionProfileId ?? null, revisionProfileRevision: previous.revisionProfileRevision ?? null,
-      reviewerProfileId: previous.reviewerProfileId ?? null, reviewerProfileRevision: previous.reviewerProfileRevision ?? null });
+    const value = await this.post(path, { mode: text(params.policy).toUpperCase() });
     const policy = text(value.mode).toLowerCase();
     const current = this.workspaces.get(wid);
     if (current && (policy === 'off' || policy === 'observe' || policy === 'auto')) {
