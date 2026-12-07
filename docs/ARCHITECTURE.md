@@ -40,7 +40,7 @@ flowchart TD
 | Agent Workspace 演化模式与审批版本 | `AgentEvolution` 写入 `evolution_policy`，`agent_evolution_policy.read_policy` 处理读取 | 专用端点与 Workspace 兼容字段使用同一策略写入者。无策略记录的普通 Workspace 默认为 `OBSERVE`，内部评估 Workspace 默认为 `OFF`。 |
 | Provider 配置与激活指针 | `ProviderStore` 写入 `runtime.sqlite3` | 配置是不可变版本，历史快照保持原有摘要。 |
 | Provider 密钥与凭据引用 | `BackendCredentials` 写入 OS 保险库和非密钥索引 | 创建和编辑先通过配置及数据库写入约束，再保存密钥。子进程仅接收所选凭据的能力。 |
-| Runtime 和 retained 会话 | `runtime_service.py` 与 `conversation_store.py` 按各自契约写入 | 路由读取所属存储的会话和运行事实。 |
+| Runtime 和 retained 会话 | `runtime_service.py` 与 `conversation_store.py` 按各自契约写入 | Runtime 详情在同一 Web SQLite 快照内读取线程、监督记录与读策略回执。Core 事实和进程观测随后按各自契约读取。 |
 | retained Reply | `conversation_replies.ReplyService` 与同模块的终态提交函数 | 子进程返回候选结果，父进程提交终态与回执。 |
 | Edge 连接、绑定与浏览器回执 | `EdgeBridge` 拥有进程内连接和绑定，`BrowserStore` 负责持久化意图与回执 | UI 根据浏览器客户端契约展示授权与回执。 |
 | 本机展示偏好 | Web 的偏好模块与本机存储 | 主题和展示设置由 `appearance.ts`、`themePreference.ts` 和主题样式消费。 |

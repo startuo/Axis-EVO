@@ -178,15 +178,22 @@ class RuntimeService:
             raise ValueError('runtime thread does not exist')
         return dict(row)
 
-    def _row(self, project_id, thread_id):
-        self._project(project_id)
+    @contextmanager
+    def _thread_read(self, project_id, thread_id, *, snapshot=False):
+        project, _ = self._project(project_id)
         if type(thread_id) is not str or not _THREAD.fullmatch(thread_id):
             raise ApiError("THREAD_NOT_FOUND", "The runtime thread does not exist.", 404)
         with self._web() as c:
-            row = c.execute("SELECT * FROM runtime_threads WHERE id=? AND project_id=?", (thread_id, project_id)).fetchone()
-        if row is None:
-            raise ApiError("THREAD_NOT_FOUND", "The runtime thread does not exist.", 404)
-        return dict(row)
+            if snapshot:
+                c.execute('BEGIN')
+            row = c.execute("SELECT * FROM main.runtime_threads WHERE id=? AND project_id=?", (thread_id, project_id)).fetchone()
+            if row is None:
+                raise ApiError("THREAD_NOT_FOUND", "The runtime thread does not exist.", 404)
+            yield project, c, dict(row)
+
+    def _row(self, project_id, thread_id):
+        with self._thread_read(project_id, thread_id) as (_, _, row):
+            return row
 
     def _directory(self, thread_id):
         if not _THREAD.fullmatch(thread_id):
@@ -302,16 +309,15 @@ class RuntimeService:
                 "proposalId": row["proposal_id"], "runId": None}
 
     def get_thread(self, project_id, thread_id):
-        row = self._row(project_id, thread_id)
-        project, _ = self._project(project_id)
+        with self._thread_read(project_id, thread_id, snapshot=True) as (project, c, row):
+            supervision = runtime_jobs.snapshot(c, thread_id)
+            policy = runtime_read_policy.describe(c, thread_id)
         result = self._summary(row)
         result.update(prompt=row["prompt"], errorCode=row["error_code"],
             profileSnapshot=strict_json(row["profile_json"]), skillRef=strict_json(row["skill_json"]),
-            proposal=None, run=None)
-        with self._web() as c:
-            result['supervision'] = runtime_jobs.snapshot(c, thread_id)
-        if result['supervision'] is not None:
-            self._verify_job(row)
+            proposal=None, run=None, supervision=supervision)
+        if supervision is not None:
+            self._verify_job(row, job=supervision)
         with self._core(project) as c:
             proposal = self._proposal(row, c)
             if proposal:
@@ -343,9 +349,6 @@ class RuntimeService:
                 except (ApiError, OSError, ValueError, sqlite3.Error, KeyError):
                     pass  # bounded observation unavailable; do not fabricate a classification
             result["run"] = run
-        supervision = result['supervision']
-        with self._web() as web:
-            policy = runtime_read_policy.describe(web, thread_id)
         if policy is not None:
             completion = self._planning_completions.get(thread_id)
             policy['autoApprovalPending'] = bool(completion is not None and not completion.is_set())
@@ -497,10 +500,11 @@ class RuntimeService:
             raise
         return self.get_thread(project_id, thread_id)
 
-    def _verify_job(self, row, *, _read_scope=None):
+    def _verify_job(self, row, *, _read_scope=None, job=None):
         profile, manifest, ref = (strict_json(row[key]) for key in ('profile_json', 'manifest_json', 'skill_json'))
-        with self._web() as c:
-            job = runtime_jobs.snapshot(c, row['id'])
+        if job is None:
+            with self._web() as c:
+                job = runtime_jobs.snapshot(c, row['id'])
         # Legacy pre-Step-3 pending proposals have no job and cannot be consumed.
         if job is None:
             raise ApiError('JOB_IDENTITY_MISMATCH', 'This historical thread has no execution job.', 409)
