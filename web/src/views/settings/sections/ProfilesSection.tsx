@@ -61,11 +61,18 @@ interface BatchFailure { modelId: string; message: string }
 type FetchState = 'idle' | 'loading' | 'done' | 'error';
 
 const PROTOCOL_OPTIONS: { value: ProviderProtocol; label: string }[] = [
-  { value: 'openai-compatible', label: 'OpenAI 兼容 (/chat/completions)' },
-  { value: 'anthropic-compatible', label: 'Anthropic 兼容 (/v1/messages)' },
+  { value: 'openai-compatible', label: 'OpenAI 兼容 (Chat)' },
+  { value: 'anthropic-compatible', label: 'Anthropic 兼容 (Messages)' },
   { value: 'deepseek-compatible', label: 'DeepSeek 兼容' },
-  { value: 'local-gateway', label: '本地网关 (Ollama / LM Studio)' },
+  { value: 'local-gateway', label: '本地网关 (Ollama)' },
 ];
+
+const PROTOCOL_SHORT_LABEL: Record<ProviderProtocol, string> = {
+  'openai-compatible': 'OpenAI 兼容',
+  'anthropic-compatible': 'Anthropic 兼容',
+  'deepseek-compatible': 'DeepSeek 兼容',
+  'local-gateway': '本地网关',
+};
 
 const newForm = (strictPython: boolean, flexibleDesktop: boolean): ProfileForm => ({
   name: '',
@@ -226,6 +233,9 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     setShowKey(false);
     resetFetch();
     resetSelection();
+    if (typeof formHeading.current?.scrollIntoView === 'function') {
+      formHeading.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
     formHeading.current?.focus();
   };
 
@@ -298,6 +308,9 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     setShowKey(false);
     resetFetch();
     resetSelection();
+    if (typeof formHeading.current?.scrollIntoView === 'function') {
+      formHeading.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
     formHeading.current?.focus();
     if (source) void fetchModels(next, source);
   };
@@ -466,9 +479,11 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
   };
 
   const keyHint = flexibleDesktop
-    ? (form.credentialConfigured && !form.apiKey.trim()
-      ? '此连接已加密存有密钥：留空沿用已存密钥，输入新值将直接覆盖更新。'
-      : '直接粘贴 API Key（保存时加密存入 Windows 凭据库，不落盘明文）；本地 Ollama 可留空。')
+    ? (form.apiKey.trim() && form.credentialEnv
+      ? '已输入新密钥：保存时将优先使用上方新密钥，覆盖所选已有凭据。'
+      : form.credentialConfigured && !form.apiKey.trim()
+        ? '此连接已加密存有密钥：留空沿用已存密钥，输入新值将直接覆盖更新。'
+        : '直接粘贴 API Key（保存时加密存入 Windows 凭据库，不落盘明文）；本地 Ollama 可留空。')
     : (form.credentialConfigured && !form.apiKey.trim()
       ? '此连接已存有密钥，留空则继续使用已存密钥。'
       : '密钥仅存于本机，不上传');
@@ -485,9 +500,12 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
             : '接入 OpenAI 兼容端点，密钥仅存于本机，不上传。'}
       />
 
-      <div className="set-card" aria-label="API 接入表单">
+      <div className={`set-card${form.id ? ' api-card-editing' : ''}`} aria-label="API 接入表单">
         <div className="set-card-head">
-          <h3 className="set-card-title" ref={formHeading} tabIndex={-1}>{form.id ? '编辑连接' : '接入模型'}</h3>
+          <div className="api-card-title-row">
+            <h3 className="set-card-title" ref={formHeading} tabIndex={-1}>{form.id ? '编辑连接' : '接入模型'}</h3>
+            {form.id && <span className="chip api-editing-chip">{saved?.name ?? form.name}</span>}
+          </div>
           {form.id && <button type="button" className="text-button" onClick={resetForm} disabled={busy || enrolling}>取消编辑</button>}
         </div>
         <fieldset className="set-form-grid api-fields" disabled={busy || enrolling}>
@@ -521,18 +539,49 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
             </Field>
           </div>
           {flexibleDesktop && (
-            <Field label="接口协议" hint="已按地址自动识别，可按需手动切换。">
-              <Select
-                aria-label="接口协议"
-                value={form.protocol}
-                onChange={(e) => {
-                  setForm((current) => ({ ...current, protocol: e.target.value as ProviderProtocol, protocolTouched: true }));
-                  resetFetch();
-                }}
-              >
-                {PROTOCOL_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
-              </Select>
-            </Field>
+            <>
+              <Field label="接口协议" hint="已按地址自动识别，可按需手动切换。">
+                <Select
+                  aria-label="接口协议"
+                  value={form.protocol}
+                  onChange={(e) => {
+                    setForm((current) => ({ ...current, protocol: e.target.value as ProviderProtocol, protocolTouched: true }));
+                    resetFetch();
+                  }}
+                >
+                  {PROTOCOL_OPTIONS.map((opt) => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+                </Select>
+              </Field>
+              <Field label="网络代理" hint="默认自动跟随 Windows 系统代理；本地回环地址自动直连。">
+                <Select
+                  aria-label="网络代理"
+                  value={form.proxyMode}
+                  onChange={(e) => {
+                    setForm((current) => ({ ...current, proxyMode: e.target.value as ProxyMode }));
+                    resetFetch();
+                  }}
+                >
+                  <option value="system">跟随系统代理</option>
+                  <option value="direct">直连（不使用代理）</option>
+                  <option value="custom">自定义代理地址</option>
+                </Select>
+              </Field>
+              {form.proxyMode === 'custom' && (
+                <div className="api-span2">
+                  <Field label="自定义代理 URL" hint="填写本地或局域网 HTTP 代理地址，例如 http://127.0.0.1:7897。">
+                    <TextInput
+                      value={form.customProxy}
+                      onChange={(e) => {
+                        setForm((current) => ({ ...current, customProxy: e.target.value }));
+                        resetFetch();
+                      }}
+                      placeholder="http://127.0.0.1:7897"
+                      aria-label="自定义代理 URL"
+                    />
+                  </Field>
+                </div>
+              )}
+            </>
           )}
           {strictPython && (
             <div className="api-span2">
@@ -584,19 +633,21 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
             </div>
           )}
           {flexibleDesktop && refs.length > 0 && (
-            <Field label="复用已有凭据（可选）" hint="上方留空时，可直接复用已保存的本机凭据或环境变量。">
-              <Select
-                aria-label="复用已有凭据"
-                value={form.credentialEnv}
-                onChange={(e) => {
-                  setForm((current) => ({ ...current, credentialEnv: e.target.value, credentialConfigured: Boolean(e.target.value) }));
-                  resetFetch();
-                }}
-              >
-                <option value="">使用上方输入的新密钥</option>
-                {refs.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
-              </Select>
-            </Field>
+            <div className={`api-span2${form.apiKey.trim() ? ' api-field-muted' : ''}`}>
+              <Field label="复用已有凭据（可选）" hint={form.apiKey.trim() ? '上方已输入新密钥，当前选择仅作备用。' : '上方留空时，可直接复用已保存的本机凭据或环境变量。'}>
+                <Select
+                  aria-label="复用已有凭据"
+                  value={form.credentialEnv}
+                  onChange={(e) => {
+                    setForm((current) => ({ ...current, credentialEnv: e.target.value, credentialConfigured: Boolean(e.target.value) }));
+                    resetFetch();
+                  }}
+                >
+                  <option value="">使用上方输入的新密钥</option>
+                  {refs.map((item) => <option key={item.id} value={item.id}>{item.id}</option>)}
+                </Select>
+              </Field>
+            </div>
           )}
           {strictPython && (
             <Field label="本机代理" hint={routes.length ? '选择为该端点授权的 HTTP CONNECT 代理。' : '当前端点没有已授权的本机代理。'}>
@@ -610,35 +661,6 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
                 )}
                 {routes.map((route) => <option key={route.proxy} value={route.proxy}>{route.proxy}</option>)}
               </Select>
-            </Field>
-          )}
-          {flexibleDesktop && (
-            <Field label="网络代理" hint="默认自动跟随 Windows 系统代理；本地回环地址自动直连。">
-              <Select
-                aria-label="网络代理"
-                value={form.proxyMode}
-                onChange={(e) => {
-                  setForm((current) => ({ ...current, proxyMode: e.target.value as ProxyMode }));
-                  resetFetch();
-                }}
-              >
-                <option value="system">跟随系统代理</option>
-                <option value="direct">直连（不使用代理）</option>
-                <option value="custom">自定义代理地址</option>
-              </Select>
-            </Field>
-          )}
-          {flexibleDesktop && form.proxyMode === 'custom' && (
-            <Field label="自定义代理 URL">
-              <TextInput
-                value={form.customProxy}
-                onChange={(e) => {
-                  setForm((current) => ({ ...current, customProxy: e.target.value }));
-                  resetFetch();
-                }}
-                placeholder="http://127.0.0.1:7897"
-                aria-label="自定义代理 URL"
-              />
             </Field>
           )}
           <div className="api-span2 api-fetch-row">
@@ -729,14 +751,19 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
             </header>
             {group.profiles.map((p) => {
               const liveTest = tests[probeKey(p)];
+              const isEditing = form.id === p.id;
               const t: TestResult | 'pending' | undefined = liveTest ?? (p.testStatus === 'FAILED'
                 ? { ok: false, error: diagnosticMessage(p.diagnosticCode) ?? '端点未返回成功响应' }
                 : p.testStatus === 'CONNECTED' ? { ok: true } : undefined);
+              const customProxyShort = p.proxy && p.proxy !== 'system' ? p.proxy.replace(/^https?:\/\//i, '') : null;
               return (
-                <div key={p.id} className="set-row set-row-col">
+                <div key={p.id} className={`set-row set-row-col${isEditing ? ' api-row-editing' : ''}`}>
                   <div className="set-row-line">
                     <div className="set-row-main">
-                      <div className="set-row-title">{p.name}</div>
+                      <div className="set-row-title">
+                        <span>{p.name}</span>
+                        {isEditing && <span className="chip api-editing-chip">编辑中</span>}
+                      </div>
                       {p.name !== p.modelId && <div className="set-row-sub"><code>{p.modelId}</code></div>}
                     </div>
                     <div className="set-row-actions">
@@ -755,12 +782,13 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
                       {p.credentialConfigured ? <Check size={12} aria-hidden /> : <CircleAlert size={12} aria-hidden />}
                       {p.credentialEnv === 'local_no_auth' ? '本机免密钥' : p.credentialConfigured ? '已配置' : '未配置'}
                     </span>
+                    {p.protocol && <span className="chip muted">{PROTOCOL_SHORT_LABEL[p.protocol] ?? p.protocol}</span>}
                     {p.reasoningEffort && <span className="chip muted">推理：{EFFORT_LABEL[p.reasoningEffort]}</span>}
                     <span className="chip muted">超时 {p.timeoutSeconds}s</span>
                     {p.contextWindow && <span className="chip muted">上下文 {p.contextWindow.toLocaleString()} Token</span>}
                     {p.maxOutputTokens && <span className="chip muted">最大输出 {p.maxOutputTokens.toLocaleString()} Token</span>}
                     {p.proxy === 'system' && <span className="chip muted">系统代理</span>}
-                    {p.proxy && p.proxy !== 'system' && <span className="chip muted">已启用代理</span>}
+                    {customProxyShort && <span className="chip muted api-proxy-chip" title={p.proxy ?? undefined}>代理 {customProxyShort}</span>}
                   </div>
                   {t && t !== 'pending' && (
                     <div className={`set-test-result ${t.ok ? 'ok' : 'fail'}`} role="status">

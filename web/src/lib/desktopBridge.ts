@@ -7,6 +7,8 @@ export interface ThemeSyncPayload {
   themeMode: string;
   uiStyle: string;
   prismPalette?: string;
+  prismAccent?: string;
+  motionTier?: string;
   bg?: string;
   fg?: string;
 }

@@ -225,21 +225,21 @@
 .topbar-left { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 0; }
 .topbar-center {
   display: flex; align-items: center; justify-content: center;
-  flex: 1.25 1 200px; min-width: 0;
+  flex: 0 1 340px; min-width: 176px;
 }
 .topbar-cmd-trigger {
   display: inline-flex; align-items: center; gap: 8px;
-  width: min(340px, 100%); height: 28px; padding: 0 8px 0 11px;
+  width: 100%; height: 28px; padding: 0 8px 0 11px;
   border-radius: var(--radius-btn);
-  background: rgba(255, 252, 245, 0.06);
+  background: color-mix(in srgb, var(--bg-elevated) 62%, transparent);
   border: 1px solid var(--border-subtle);
   color: var(--text-muted);
   font-size: var(--fs-label);
   transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast);
 }
 :root[data-theme='light'] .topbar-cmd-trigger {
-  background: rgba(250, 249, 245, 0.72);
-  border-color: rgba(28, 27, 24, 0.12);
+  background: color-mix(in srgb, var(--bg-elevated) 78%, transparent);
+  border-color: var(--border-subtle);
   color: var(--text-secondary);
 }
 .topbar-cmd-trigger:hover {
@@ -248,9 +248,13 @@
   color: var(--text-primary);
 }
 :root[data-theme='light'] .topbar-cmd-trigger:hover {
-  background: rgba(255, 255, 255, 0.88);
+  background: var(--bg-elevated);
   border-color: var(--border-strong);
   color: var(--text-primary);
+}
+.topbar-cmd-trigger:focus-visible {
+  outline: 2px solid var(--ring, var(--border-strong));
+  outline-offset: 1px;
 }
 .topbar-cmd-trigger svg { flex: 0 0 auto; opacity: 0.78; }
 .topbar-cmd-text {
@@ -295,7 +299,10 @@
   padding: 0 16px;
 }
 :root[data-desktop-frame='electron']:not([data-desktop-platform='darwin']) .topbar {
-  padding-right: 148px;
+  padding-right: 144px;
+}
+:root[data-desktop-frame='electron']:not([data-desktop-platform='darwin']) .topbar-actions {
+  flex: 0.72 1 auto;
 }
 :root[data-desktop-frame='electron'][data-desktop-platform='darwin'] .sb-head {
   padding-left: 78px;
@@ -308,6 +315,20 @@
 :root[data-desktop-frame='electron'] .topbar input,
 :root[data-desktop-frame='electron'] .topbar select {
   -webkit-app-region: no-drag;
+}
+@media (max-width: 1120px) {
+  :root[data-desktop-frame='electron']:not([data-desktop-platform='darwin']) .topbar-center {
+    flex: 0 1 256px;
+    min-width: 148px;
+  }
+  :root[data-desktop-frame='electron']:not([data-desktop-platform='darwin']) .topbar-actions {
+    flex: 0 0 auto;
+  }
+}
+@media (max-width: 960px) {
+  :root[data-desktop-frame='electron']:not([data-desktop-platform='darwin']) .topbar-cmd-kbd {
+    display: none;
+  }
 }
 @media (max-width: 720px) {
   .topbar-cmd-kbd { display: none; }

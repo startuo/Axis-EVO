@@ -3,7 +3,10 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
+
+declare const __AXIS_VERSION__: string | undefined;
+const APP_VERSION = typeof __AXIS_VERSION__ === 'string' && __AXIS_VERSION__ ? __AXIS_VERSION__ : '0.2.0-preview.1';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -13,6 +16,8 @@ interface ThemeSyncPayload {
   themeMode: string;
   uiStyle: string;
   prismPalette?: string;
+  prismAccent?: string;
+  motionTier?: string;
   bg?: string;
   fg?: string;
 }
@@ -29,6 +34,8 @@ interface PersistedWindowState {
   themeMode: string;
   uiStyle: string;
   prismPalette?: string;
+  prismAccent?: string;
+  motionTier?: string;
 }
 
 const DEFAULT_STATE: PersistedWindowState = {
@@ -54,6 +61,10 @@ let isQuitting = false;
 let frameRevealed = false;
 let windowState: PersistedWindowState = { ...DEFAULT_STATE };
 let stateFilePath = '';
+let saveStateTimer: ReturnType<typeof setTimeout> | null = null;
+let activeRepoRoot = '';
+let activeStateDir = '';
+let handlingRuntimeCrash = false;
 
 function resolveRepoRoot(): string {
   const resourcesRoot = join(process.resourcesPath, 'app-backend');
@@ -123,7 +134,35 @@ function loadWindowState(filePath: string): PersistedWindowState {
   }
 }
 
+function sanitizeWindowBounds(state: PersistedWindowState): { x?: number; y?: number; width: number; height: number } {
+  const displays = screen.getAllDisplays();
+  const primary = screen.getPrimaryDisplay().workArea;
+  const maxW = Math.max(920, primary.width);
+  const maxH = Math.max(600, primary.height);
+  const width = Math.min(Math.max(920, state.width), maxW);
+  const height = Math.min(Math.max(600, state.height), maxH);
+
+  if (typeof state.x !== 'number' || typeof state.y !== 'number' || !Number.isFinite(state.x) || !Number.isFinite(state.y)) {
+    return { width, height };
+  }
+
+  const visibleOnAnyDisplay = displays.some(({ workArea }) => {
+    const overlapX = Math.min(state.x! + width, workArea.x + workArea.width) - Math.max(state.x!, workArea.x);
+    const overlapY = Math.min(state.y! + height, workArea.y + workArea.height) - Math.max(state.y!, workArea.y);
+    return overlapX >= 160 && overlapY >= 80;
+  });
+
+  if (!visibleOnAnyDisplay) {
+    return { width, height };
+  }
+  return { x: state.x, y: state.y, width, height };
+}
+
 function saveWindowState(): void {
+  if (saveStateTimer) {
+    clearTimeout(saveStateTimer);
+    saveStateTimer = null;
+  }
   if (!stateFilePath) return;
   try {
     if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
@@ -139,6 +178,14 @@ function saveWindowState(): void {
   } catch {
     // 忽略窗口状态持久化偶发 I/O 失败
   }
+}
+
+function scheduleSaveWindowState(): void {
+  if (saveStateTimer) clearTimeout(saveStateTimer);
+  saveStateTimer = setTimeout(() => {
+    saveStateTimer = null;
+    saveWindowState();
+  }, 260);
 }
 
 function paletteFor(payload: Pick<ThemeSyncPayload, 'theme' | 'uiStyle' | 'prismPalette' | 'bg' | 'fg'>): {
@@ -235,7 +282,7 @@ function showSplashError(message: string): void {
 function createSplashWindow(repoRoot: string): BrowserWindow {
   const win = new BrowserWindow({
     width: 480,
-    height: 310,
+    height: 320,
     frame: false,
     transparent: true,
     resizable: false,
@@ -248,7 +295,13 @@ function createSplashWindow(repoRoot: string): BrowserWindow {
       nodeIntegration: false,
     },
   });
-  void win.loadFile(join(__dirname, 'splash.html'));
+  void win.loadFile(join(__dirname, 'splash.html'), {
+    query: {
+      theme: windowState.theme,
+      uiStyle: windowState.uiStyle || 'default',
+      version: app.getVersion() || APP_VERSION,
+    },
+  });
   return win;
 }
 
@@ -292,7 +345,7 @@ function startPythonRuntime(repoRoot: string, stateDir: string): Promise<string>
     const args = ['-u', '-m', 'examples.windows_preview', stateDir];
     if (process.env.AXIS_FEED_URL) {
       args.push('--feed-url', process.env.AXIS_FEED_URL);
-      args.push('--installed-version', app.getVersion() || '0.2.0-preview.1');
+      args.push('--installed-version', app.getVersion() || APP_VERSION);
     }
 
     const pyPaths = [join(repoRoot, 'src'), repoRoot];
@@ -356,12 +409,47 @@ function startPythonRuntime(repoRoot: string, stateDir: string): Promise<string>
         settled = true;
         clearTimeout(timeout);
         rejectUrl(new Error(`Axis-Evo 后端提前退出 (code=${code ?? 'null'})。${stderrTail.trim()}`));
-      } else if (!isQuitting) {
-        // 运行时异常退出时提示并关闭窗口
+      } else if (!isQuitting && runtimeProc === child) {
+        runtimeProc = null;
         console.error('Axis-Evo Python runtime exited unexpectedly:', code, stderrTail);
+        void handleUnexpectedRuntimeExit(code, stderrTail);
       }
     });
   });
+}
+
+async function handleUnexpectedRuntimeExit(code: number | null, stderrTail: string): Promise<void> {
+  if (handlingRuntimeCrash || isQuitting) return;
+  handlingRuntimeCrash = true;
+  try {
+    const win = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+    const detail = stderrTail.trim().slice(-600);
+    const { response } = await dialog.showMessageBox(win!, {
+      type: 'error',
+      title: 'Axis-Evo 本地运行时已停止',
+      message: `本地 Axis-Evo 后端进程意外退出（退出码 ${code ?? '未知'}）。`,
+      detail: detail || '可尝试重新启动本地运行时并恢复工作台，或退出应用。',
+      buttons: ['重新启动运行时', '退出 Axis-Evo'],
+      defaultId: 0,
+      cancelId: 1,
+    });
+    if (response === 0 && activeRepoRoot && activeStateDir) {
+      const nextUrl = await startPythonRuntime(activeRepoRoot, activeStateDir);
+      allowedOrigin = new URL(nextUrl).origin;
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        await mainWindow.loadURL(nextUrl);
+      }
+    } else {
+      isQuitting = true;
+      app.quit();
+    }
+  } catch (err) {
+    console.error('Failed to restart Axis-Evo Python runtime:', err);
+    isQuitting = true;
+    app.quit();
+  } finally {
+    handlingRuntimeCrash = false;
+  }
 }
 
 function stopPythonRuntime(): void {
@@ -447,6 +535,8 @@ async function bootstrap(): Promise<void> {
   Menu.setApplicationMenu(null);
   const repoRoot = resolveRepoRoot();
   const stateDir = resolveStateDir();
+  activeRepoRoot = repoRoot;
+  activeStateDir = stateDir;
   stateFilePath = join(stateDir, 'electron-window.json');
   windowState = loadWindowState(stateFilePath);
 
@@ -473,10 +563,13 @@ async function bootstrap(): Promise<void> {
     const message = err instanceof Error ? err.message : String(err);
     showSplashError(message);
     console.error('Axis-Evo runtime startup failed:', message);
-    setTimeout(() => {
-      isQuitting = true;
-      app.quit();
-    }, 3500);
+    // 自动化烟测场景 3.5s 退出防止挂起；普通交互态保留启动窗供用户复制报错或手动关闭
+    if (process.env.AXIS_SMOKE_CAPTURE || process.env.AXIS_SMOKE_SPLASH_CAPTURE) {
+      setTimeout(() => {
+        isQuitting = true;
+        app.quit();
+      }, 3500);
+    }
     return;
   }
 
@@ -496,15 +589,18 @@ async function bootstrap(): Promise<void> {
     ...(windowState.prismPalette && (windowState.prismPalette === 'crystal' || windowState.prismPalette === 'alabaster')
       ? { prismLightPalette: windowState.prismPalette }
       : {}),
+    ...(windowState.prismAccent ? { prismAccent: windowState.prismAccent } : {}),
+    ...(windowState.motionTier ? { motionTier: windowState.motionTier } : {}),
   });
   const savedAppearanceB64 = Buffer.from(savedAppearance, 'utf-8').toString('base64');
 
   const initialPalette = paletteFor(windowState);
+  const safeBounds = sanitizeWindowBounds(windowState);
   const win = new BrowserWindow({
-    x: windowState.x,
-    y: windowState.y,
-    width: windowState.width,
-    height: windowState.height,
+    x: safeBounds.x,
+    y: safeBounds.y,
+    width: safeBounds.width,
+    height: safeBounds.height,
     minWidth: 920,
     minHeight: 600,
     show: false,
@@ -527,7 +623,7 @@ async function bootstrap(): Promise<void> {
       nodeIntegration: false,
       sandbox: false,
       additionalArguments: [
-        `--axis-version=${app.getVersion() || '0.2.0-preview.1'}`,
+        `--axis-version=${app.getVersion() || APP_VERSION}`,
         `--axis-initial-appearance=${savedAppearanceB64}`,
       ],
     },
@@ -570,8 +666,8 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  win.on('resize', () => saveWindowState());
-  win.on('move', () => saveWindowState());
+  win.on('resize', () => scheduleSaveWindowState());
+  win.on('move', () => scheduleSaveWindowState());
 
   win.on('close', (event) => {
     saveWindowState();
@@ -615,6 +711,8 @@ function registerIpc(): void {
     if (typeof payload.themeMode === 'string') windowState.themeMode = payload.themeMode;
     if (typeof payload.uiStyle === 'string') windowState.uiStyle = payload.uiStyle;
     if (typeof payload.prismPalette === 'string') windowState.prismPalette = payload.prismPalette;
+    if (typeof payload.prismAccent === 'string') windowState.prismAccent = payload.prismAccent;
+    if (typeof payload.motionTier === 'string') windowState.motionTier = payload.motionTier;
     saveWindowState();
     if (mainWindow && !mainWindow.isDestroyed()) {
       applyWindowTheme(mainWindow, payload);

@@ -73,7 +73,7 @@ function Shell() {
   const sessions = useSessions(state);
   const workspaces = useWorkspaces(state);
   const profiles = useProfiles(state);
-  const { theme, themeMode, toggle, uiStyle, activePrismPalette, motionTier } = useAppearance(state?.settings ?? null);
+  const { theme, themeMode, toggle, uiStyle, activePrismPalette, prismAccent, motionTier } = useAppearance(state?.settings ?? null);
   const showClouds = uiStyle === 'default' && motionTier === 'standard';
   const toast = useToast();
   const reduce = useReducedMotion();
@@ -166,22 +166,24 @@ function Shell() {
     webview?.addEventListener('message', handleHost);
     const unlistenElectron = electron?.onLockThesis(lockThesis);
     webview?.postMessage(`axis-theme:${theme}:${themeMode}:${uiStyle}`);
-    if (electron) {
-      const style = getComputedStyle(document.documentElement);
-      electron.notifyTheme({
-        theme,
-        themeMode,
-        uiStyle,
-        prismPalette: activePrismPalette,
-        bg: style.getPropertyValue('--bg-base').trim() || undefined,
-        fg: style.getPropertyValue('--text-primary').trim() || undefined,
-      });
-    }
     let frame = requestAnimationFrame(function waitForPaint() {
       if (document.documentElement.dataset.prismPending !== undefined) {
         frame = requestAnimationFrame(waitForPaint);
       } else {
         frame = requestAnimationFrame(() => {
+          if (electron) {
+            const style = getComputedStyle(document.documentElement);
+            electron.notifyTheme({
+              theme,
+              themeMode,
+              uiStyle,
+              prismPalette: activePrismPalette,
+              prismAccent,
+              motionTier,
+              bg: style.getPropertyValue('--bg-base').trim() || undefined,
+              fg: style.getPropertyValue('--text-primary').trim() || undefined,
+            });
+          }
           webview?.postMessage('axis-frame-ready');
           electron?.notifyFrameReady();
         });
@@ -192,7 +194,7 @@ function Shell() {
       webview?.removeEventListener('message', handleHost);
       unlistenElectron?.();
     };
-  }, [loading, theme, themeMode, uiStyle, activePrismPalette]);
+  }, [loading, theme, themeMode, uiStyle, activePrismPalette, prismAccent, motionTier]);
 
   useEffect(() => {
     try { localStorage.setItem(SIDEBAR_COLLAPSED_KEY, sidebarCollapsed ? '1' : '0'); } catch { /* storage unavailable */ }

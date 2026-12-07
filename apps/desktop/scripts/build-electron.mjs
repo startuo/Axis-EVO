@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -8,6 +8,19 @@ const __dirname = dirname(__filename);
 const desktopRoot = resolve(__dirname, '..');
 const repoRoot = resolve(desktopRoot, '../..');
 const distDir = resolve(desktopRoot, 'dist');
+
+function readReleaseVersion() {
+  const metaPath = resolve(repoRoot, 'web_api/release-meta.json');
+  if (existsSync(metaPath)) {
+    const meta = JSON.parse(readFileSync(metaPath, 'utf-8'));
+    if (typeof meta.version === 'string' && meta.version.trim()) return meta.version.trim();
+  }
+  const pkg = JSON.parse(readFileSync(resolve(desktopRoot, 'package.json'), 'utf-8'));
+  return typeof pkg.version === 'string' && pkg.version.trim() ? pkg.version.trim() : '0.2.0-preview.1';
+}
+
+const releaseVersion = readReleaseVersion();
+const sharedDefine = { __AXIS_VERSION__: JSON.stringify(releaseVersion) };
 
 mkdirSync(distDir, { recursive: true });
 
@@ -20,6 +33,7 @@ await build({
   format: 'esm',
   target: 'node22',
   external: ['electron'],
+  define: sharedDefine,
   banner: {
     js: "import { createRequire as __axisCreateRequire } from 'node:module'; const require = __axisCreateRequire(import.meta.url);",
   },
@@ -35,6 +49,7 @@ await build({
   format: 'cjs',
   target: 'node22',
   external: ['electron'],
+  define: sharedDefine,
   sourcemap: true,
 });
 

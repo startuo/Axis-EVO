@@ -1,5 +1,6 @@
-"""Build Axis-Evo-0.2.0-preview.1-Setup.exe (modern branded SFX installer) + portable ZIP + SHA256SUMS.txt."""
+"""Build Axis-Evo Setup.exe (modern branded SFX installer) + portable ZIP + SHA256SUMS.txt."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import struct
@@ -7,9 +8,6 @@ import subprocess
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
-VERSION = '0.2.0-preview.1'
-SETUP_NAME = f'Axis-Evo-{VERSION}-Setup.exe'
-PORTABLE_NAME = f'Axis-Evo-{VERSION}-win-x64-portable.zip'
 TRAILER_MAGIC = b'AXSFX002'
 
 SCRIPT_DIR = Path(__file__).resolve().parent
@@ -17,6 +15,25 @@ DESKTOP_ROOT = SCRIPT_DIR.parent
 REPO_ROOT = DESKTOP_ROOT.parents[1]
 UNPACKED_DIR = DESKTOP_ROOT / 'release/win-unpacked'
 OUT_DIR = DESKTOP_ROOT / 'release/installer'
+
+
+def load_release_meta() -> tuple[str, str]:
+    meta_path = REPO_ROOT / 'web_api/release-meta.json'
+    if meta_path.exists():
+        meta = json.loads(meta_path.read_text(encoding='utf-8'))
+        version = str(meta.get('version', '')).strip() or '0.2.0-preview.1'
+        raw_tuple = meta.get('versionTuple')
+        if isinstance(raw_tuple, list) and len(raw_tuple) == 4:
+            pe_version = '.'.join(str(int(n)) for n in raw_tuple)
+        else:
+            pe_version = '0.2.0.1'
+        return version, pe_version
+    return '0.2.0-preview.1', '0.2.0.1'
+
+
+VERSION, PE_VERSION = load_release_meta()
+SETUP_NAME = f'Axis-Evo-{VERSION}-Setup.exe'
+PORTABLE_NAME = f'Axis-Evo-{VERSION}-win-x64-portable.zip'
 
 
 def sha256_file(path: Path) -> str:
@@ -41,7 +58,7 @@ def build_zip(src_dir: Path, dst_zip: Path, *, root_prefix: str = '') -> None:
             raise RuntimeError(f'Corrupt zip entry: {bad}')
 
 
-def compile_stub(stub_exe: Path) -> None:
+def compile_stub(stub_exe: Path, version_cs: Path) -> None:
     csc = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     if not csc.exists():
         raise RuntimeError(f'Missing .NET Framework 4.8 C# compiler at {csc}')
@@ -52,6 +69,17 @@ def compile_stub(stub_exe: Path) -> None:
     for req in (source, icon, mark, wordmark):
         if not req.exists():
             raise RuntimeError(f'Missing installer build asset: {req}')
+
+    version_cs.write_text(
+        'using System.Reflection;\n'
+        '[assembly: AssemblyTitle("Axis-Evo Setup")]\n'
+        '[assembly: AssemblyProduct("Axis-Evo")]\n'
+        '[assembly: AssemblyCompany("Axis-Evo")]\n'
+        f'[assembly: AssemblyVersion("{PE_VERSION}")]\n'
+        f'[assembly: AssemblyFileVersion("{PE_VERSION}")]\n'
+        f'[assembly: AssemblyInformationalVersion("{VERSION}")]\n',
+        encoding='utf-8',
+    )
 
     cmd = [
         str(csc),
@@ -71,6 +99,7 @@ def compile_stub(stub_exe: Path) -> None:
         f'/resource:{mark},axis-mark-light.png',
         f'/resource:{wordmark},axis-wordmark.png',
         str(source),
+        str(version_cs),
     ]
     subprocess.run(cmd, check=True)
 
@@ -86,10 +115,11 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix='axis-setup-build-') as tmp:
         tmp_dir = Path(tmp)
         stub_exe = tmp_dir / 'AxisSetupStub.exe'
+        version_cs = tmp_dir / 'AssemblyVersion.g.cs'
         payload_zip = tmp_dir / 'payload.zip'
 
-        print('1/4 Compiling modern Axis-Evo Setup stub (.NET 4.8 x64, official Axis icon & brand assets)...', flush=True)
-        compile_stub(stub_exe)
+        print(f'1/4 Compiling modern Axis-Evo {VERSION} Setup stub (.NET 4.8 x64, official Axis icon & brand assets)...', flush=True)
+        compile_stub(stub_exe, version_cs)
         stub_bytes = stub_exe.read_bytes()
         print(f'    Stub size: {len(stub_bytes) / 1024:.1f} KB', flush=True)
 

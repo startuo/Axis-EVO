@@ -226,6 +226,23 @@ html[data-ui-style='obsidian-prism'] .topbar {
   background: color-mix(in srgb, var(--bg-base) 92%, var(--bg-elevated));
   border-bottom: 1px solid var(--border-subtle);
 }
+html[data-ui-style='obsidian-prism'] .topbar-ws {
+  text-shadow: none;
+}
+html[data-ui-style='obsidian-prism'] .topbar-cmd-trigger {
+  background: var(--bg-input);
+  border-color: var(--border-subtle);
+  box-shadow: var(--highlight-top);
+}
+html[data-ui-style='obsidian-prism'] .topbar-cmd-trigger:hover {
+  background: var(--bg-elevated);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+html[data-ui-style='obsidian-prism'] .topbar-cmd-kbd {
+  background: var(--bg-tray);
+  border-color: var(--border-subtle);
+}
 
 html[data-ui-style='obsidian-prism'] .settings-view,
 html[data-ui-style='obsidian-prism'] .sk-view,

@@ -18,11 +18,28 @@ namespace AxisEvo.Installer
     internal static class Program
     {
         internal const string ProductName = "Axis-Evo";
-        internal const string ProductVersion = "0.2.0-preview.1";
+        internal static readonly string ProductVersion = ResolveProductVersion();
         internal const string Publisher = "Axis-Evo";
         internal const string UninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AxisEvo";
         internal const string TrailerMagic = "AXSFX002";
         internal const int TrailerSize = 56; // 8 offset + 8 length + 32 sha256 + 8 magic
+
+        private static string ResolveProductVersion()
+        {
+            try
+            {
+                var attr = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
+                    Assembly.GetExecutingAssembly(),
+                    typeof(AssemblyInformationalVersionAttribute)
+                );
+                if (attr != null && !String.IsNullOrWhiteSpace(attr.InformationalVersion))
+                {
+                    return attr.InformationalVersion.Trim();
+                }
+            }
+            catch { }
+            return "0.2.0-preview.1";
+        }
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
@@ -211,7 +228,8 @@ namespace AxisEvo.Installer
         internal static void StopRunningProcesses(string installDir)
         {
             string fullDir = Path.GetFullPath(installDir).TrimEnd('\\') + "\\";
-            foreach (string procName in new[] { "Axis-Evo", "python" })
+            bool stoppedAny = false;
+            foreach (string procName in new[] { "Axis-Evo", "python", "pythonw" })
             {
                 try
                 {
@@ -224,6 +242,7 @@ namespace AxisEvo.Installer
                             {
                                 p.Kill();
                                 p.WaitForExit(4000);
+                                stoppedAny = true;
                             }
                         }
                         catch { }
@@ -231,6 +250,44 @@ namespace AxisEvo.Installer
                     }
                 }
                 catch { }
+            }
+            if (stoppedAny) Thread.Sleep(280);
+        }
+
+        private static void RetireStaleWebAssets(string targetRoot)
+        {
+            string assetsDir = Path.Combine(targetRoot, "resources", "app-backend", "web", "dist", "assets");
+            if (!Directory.Exists(assetsDir)) return;
+            try
+            {
+                foreach (string file in Directory.GetFiles(assetsDir))
+                {
+                    try { File.Delete(file); } catch { }
+                }
+            }
+            catch { }
+        }
+
+        private static void ExtractEntryWithRetry(ZipArchiveEntry entry, string destPath)
+        {
+            int[] delaysMs = { 120, 240, 480, 800, 1200 };
+            for (int attempt = 0; ; attempt++)
+            {
+                try
+                {
+                    entry.ExtractToFile(destPath, true);
+                    return;
+                }
+                catch (IOException)
+                {
+                    if (attempt >= delaysMs.Length) throw;
+                    Thread.Sleep(delaysMs[attempt]);
+                }
+                catch (UnauthorizedAccessException)
+                {
+                    if (attempt >= delaysMs.Length) throw;
+                    Thread.Sleep(delaysMs[attempt]);
+                }
             }
         }
 
@@ -278,11 +335,12 @@ namespace AxisEvo.Installer
                         throw new InvalidDataException("安装包 SHA-256 完整性校验失败，请重新下载。");
                 }
 
-                report(26, "正在准备安装目录...");
+                report(26, "正在准备安装目录并清理旧版前端静态资源...");
                 StopRunningProcesses(targetRoot);
                 Directory.CreateDirectory(targetRoot);
+                RetireStaleWebAssets(targetRoot);
 
-                // 2. 安全解压所有应用文件（含 Zip-Slip 防护）
+                // 2. 安全解压所有应用文件（含 Zip-Slip 防护与短暂占用重试）
                 using (var archive = ZipFile.OpenRead(tempZip))
                 {
                     int total = Math.Max(1, archive.Entries.Count);
@@ -305,7 +363,7 @@ namespace AxisEvo.Installer
                         {
                             string parent = Path.GetDirectoryName(destPath);
                             if (!String.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                            entry.ExtractToFile(destPath, true);
+                            ExtractEntryWithRetry(entry, destPath);
                         }
 
                         if (done % 18 == 0 || done == total)
@@ -460,6 +518,7 @@ namespace AxisEvo.Installer
         private readonly CheckBox desktopChk;
         private readonly CheckBox launchChk;
         private readonly Button actionBtn;
+        private readonly Button minBtn;
         private readonly Button closeBtn;
         private readonly Label statusLabel;
         private readonly Label percentLabel;
@@ -473,6 +532,27 @@ namespace AxisEvo.Installer
 
         [DllImport("Gdi32.dll", EntryPoint = "CreateRoundRectRgn")]
         private static extern IntPtr CreateRoundRectRgn(int left, int top, int right, int bottom, int wEllipse, int hEllipse);
+
+        [DllImport("dwmapi.dll", PreserveSig = true)]
+        private static extern int DwmSetWindowAttribute(IntPtr hwnd, int dwAttribute, ref int pvAttribute, int cbAttribute);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            ApplyModernCorners();
+        }
+
+        private void ApplyModernCorners()
+        {
+            try
+            {
+                int preference = 2; // DWMWCP_ROUND（Windows 11 原生抗锯齿圆角与阴影）
+                int hr = DwmSetWindowAttribute(Handle, 33, ref preference, Marshal.SizeOf(typeof(int)));
+                if (hr == 0) return;
+            }
+            catch { }
+            Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width + 1, Height + 1, S(20), S(20)));
+        }
 
         private int S(float logicalPx) { return (int)Math.Round(logicalPx * dpiScale); }
 
@@ -504,7 +584,22 @@ namespace AxisEvo.Installer
             Text = "Axis-Evo 安装程序";
             try { Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { }
 
-            Region = Region.FromHrgn(CreateRoundRectRgn(0, 0, Width + 1, Height + 1, S(20), S(20)));
+            minBtn = new Button
+            {
+                Text = "−",
+                Font = UiFont(16f, FontStyle.Regular, "Segoe UI"),
+                Size = new Size(S(34), S(30)),
+                Location = new Point(Width - S(82), S(12)),
+                FlatStyle = FlatStyle.Flat,
+                ForeColor = Color.FromArgb(185, 182, 174),
+                BackColor = Color.FromArgb(26, 25, 22),
+                Cursor = Cursors.Hand,
+                TabStop = false,
+            };
+            minBtn.FlatAppearance.BorderSize = 0;
+            minBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(46, 44, 40);
+            minBtn.Click += (s, e) => { WindowState = FormWindowState.Minimized; };
+            Controls.Add(minBtn);
 
             closeBtn = new Button
             {
@@ -519,7 +614,7 @@ namespace AxisEvo.Installer
                 TabStop = false,
             };
             closeBtn.FlatAppearance.BorderSize = 0;
-            closeBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(46, 44, 40);
+            closeBtn.FlatAppearance.MouseOverBackColor = Color.FromArgb(148, 52, 48);
             closeBtn.Click += (s, e) => { if (!installing) Close(); };
             Controls.Add(closeBtn);
 

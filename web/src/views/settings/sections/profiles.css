@@ -2,6 +2,26 @@
 
 .api-span2 { grid-column: 1 / -1; min-width: 0; }
 .api-fields { border: 0; padding: 0; margin: 0; min-inline-size: 0; }
+.api-card-editing { border-color: color-mix(in srgb, var(--accent-warm) 42%, var(--border-strong)); }
+.api-card-title-row { display: inline-flex; align-items: center; gap: 8px; min-width: 0; flex-wrap: wrap; }
+.api-editing-chip {
+  background: var(--accent-warm-soft, var(--accent-brand-soft));
+  color: var(--accent-warm, var(--text-primary));
+  border: 1px solid color-mix(in srgb, var(--accent-warm, var(--accent-brand)) 30%, transparent);
+}
+.api-field-muted { opacity: 0.72; transition: opacity var(--dur-fast); }
+.api-field-muted:focus-within { opacity: 1; }
+.api-row-editing {
+  background: color-mix(in srgb, var(--accent-warm-soft, var(--bg-active)) 55%, transparent);
+  box-shadow: inset 2px 0 0 var(--accent-warm, var(--accent-brand));
+}
+.api-provider-group .set-row-title {
+  display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap;
+}
+.api-proxy-chip {
+  max-width: 200px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  font-family: var(--font-mono);
+}
 .api-presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .api-presets .button[aria-pressed='true'] {
   border-color: var(--accent-brand); background: var(--accent-brand-soft); color: var(--text-primary);

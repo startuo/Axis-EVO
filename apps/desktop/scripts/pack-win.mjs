@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -9,6 +9,21 @@ const __dirname = dirname(__filename);
 const desktopRoot = resolve(__dirname, '..');
 const repoRoot = resolve(desktopRoot, '../..');
 const require = createRequire(import.meta.url);
+
+function readReleaseMeta() {
+  const metaPath = resolve(repoRoot, 'web_api/release-meta.json');
+  if (existsSync(metaPath)) {
+    const meta = JSON.parse(readFileSync(metaPath, 'utf-8'));
+    const version = typeof meta.version === 'string' && meta.version.trim() ? meta.version.trim() : '0.2.0-preview.1';
+    const tuple = Array.isArray(meta.versionTuple) && meta.versionTuple.length === 4
+      ? meta.versionTuple.map((n) => Number(n) || 0).join('.')
+      : '0.2.0.1';
+    return { version, peVersion: tuple };
+  }
+  return { version: '0.2.0-preview.1', peVersion: '0.2.0.1' };
+}
+
+const releaseMeta = readReleaseMeta();
 
 // 1. 准备独立内嵌 Python 3.13.17 运行时与原版 Axis-Evo 后端 + web/dist
 const pythonCandidates = [
@@ -61,8 +76,9 @@ if (rceditBin && existsSync(exePath) && existsSync(iconPath)) {
       '--set-version-string', 'ProductName', 'Axis-Evo',
       '--set-version-string', 'FileDescription', 'Axis-Evo Local Agent Workbench',
       '--set-version-string', 'CompanyName', 'Axis-Evo',
-      '--set-file-version', '0.2.0.1',
-      '--set-product-version', '0.2.0.1',
+      '--set-version-string', 'ProductVersion', releaseMeta.version,
+      '--set-file-version', releaseMeta.peVersion,
+      '--set-product-version', releaseMeta.peVersion,
     ],
     { stdio: 'inherit' },
   );

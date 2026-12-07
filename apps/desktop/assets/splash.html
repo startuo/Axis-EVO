@@ -10,6 +10,64 @@
   <title>Axis-Evo</title>
   <style>
     * { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --sp-bg: radial-gradient(circle at 22% 18%, #22211d 0%, #131311 58%, #0d0d0c 100%);
+      --sp-border: rgba(255, 250, 240, 0.12);
+      --sp-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 252, 245, 0.08);
+      --sp-fg: #f4f3ef;
+      --sp-muted: #b9b6ae;
+      --sp-emblem-bg: rgba(255, 252, 245, 0.055);
+      --sp-emblem-border: rgba(212, 137, 106, 0.34);
+      --sp-emblem-glow: 0 0 28px rgba(212, 137, 106, 0.22);
+      --sp-track: rgba(255, 252, 245, 0.12);
+      --sp-fill: linear-gradient(90deg, #d4896a, #e9b97e);
+      --sp-accent: #d4896a;
+      --sp-orbit-rgb: 212, 137, 106;
+      --sp-dot: #e7b867;
+      --sp-btn-bg: rgba(255, 252, 245, 0.08);
+      --sp-btn-hover: rgba(255, 252, 245, 0.16);
+    }
+    html[data-ui-style='obsidian-prism'][data-theme='dark'] {
+      --sp-bg: radial-gradient(circle at 22% 18%, #181c28 0%, #0e0e11 60%, #09090b 100%);
+      --sp-border: rgba(226, 236, 255, 0.13);
+      --sp-fg: #f1f5fc;
+      --sp-muted: #8b97ad;
+      --sp-emblem-border: rgba(66, 133, 244, 0.36);
+      --sp-emblem-glow: 0 0 28px rgba(66, 133, 244, 0.24);
+      --sp-fill: linear-gradient(90deg, #4285f4, #9b72cb);
+      --sp-accent: #6ea8fe;
+      --sp-orbit-rgb: 92, 152, 250;
+      --sp-dot: #9b72cb;
+    }
+    html[data-theme='light'] {
+      --sp-bg: radial-gradient(circle at 22% 18%, #ffffff 0%, #faf9f5 62%, #f2efe7 100%);
+      --sp-border: rgba(28, 27, 24, 0.12);
+      --sp-shadow: 0 20px 52px rgba(28, 27, 24, 0.16), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+      --sp-fg: #1c1b18;
+      --sp-muted: #625f57;
+      --sp-emblem-bg: rgba(28, 27, 24, 0.04);
+      --sp-emblem-border: rgba(194, 89, 52, 0.28);
+      --sp-emblem-glow: 0 0 24px rgba(194, 89, 52, 0.14);
+      --sp-track: rgba(28, 27, 24, 0.1);
+      --sp-fill: linear-gradient(90deg, #c25934, #d97757);
+      --sp-accent: #c25934;
+      --sp-orbit-rgb: 194, 89, 52;
+      --sp-dot: #c25934;
+      --sp-btn-bg: rgba(28, 27, 24, 0.06);
+      --sp-btn-hover: rgba(28, 27, 24, 0.12);
+    }
+    html[data-ui-style='obsidian-prism'][data-theme='light'] {
+      --sp-bg: radial-gradient(circle at 22% 18%, #ffffff 0%, #f4f7fb 62%, #e8eef6 100%);
+      --sp-border: rgba(15, 23, 42, 0.12);
+      --sp-fg: #0f172a;
+      --sp-muted: #526075;
+      --sp-emblem-border: rgba(37, 99, 235, 0.26);
+      --sp-emblem-glow: 0 0 24px rgba(37, 99, 235, 0.15);
+      --sp-fill: linear-gradient(90deg, #2563eb, #7c3aed);
+      --sp-accent: #2563eb;
+      --sp-orbit-rgb: 37, 99, 235;
+      --sp-dot: #2563eb;
+    }
     html, body {
       width: 100%;
       height: 100%;
@@ -24,15 +82,15 @@
       width: 100%;
       height: 100%;
       border-radius: 18px;
-      background: radial-gradient(circle at 22% 18%, #22211d 0%, #131311 58%, #0d0d0c 100%);
-      border: 1px solid rgba(255, 250, 240, 0.12);
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 252, 245, 0.08);
+      background: var(--sp-bg);
+      border: 1px solid var(--sp-border);
+      box-shadow: var(--sp-shadow);
       overflow: hidden;
       display: flex;
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      color: #f4f3ef;
+      color: var(--sp-fg);
     }
     canvas {
       position: absolute;
@@ -48,7 +106,7 @@
       flex-direction: column;
       align-items: center;
       gap: 12px;
-      width: 320px;
+      width: 344px;
       text-align: center;
     }
     .brand-lockup {
@@ -61,11 +119,11 @@
       width: 56px;
       height: 56px;
       border-radius: 15px;
-      background: rgba(255, 252, 245, 0.055);
-      border: 1px solid rgba(212, 137, 106, 0.34);
+      background: var(--sp-emblem-bg);
+      border: 1px solid var(--sp-emblem-border);
       display: grid;
       place-items: center;
-      box-shadow: 0 0 28px rgba(212, 137, 106, 0.22);
+      box-shadow: var(--sp-emblem-glow);
     }
     .emblem-wrap img {
       width: 38px;
@@ -77,54 +135,87 @@
       width: auto;
       display: block;
       opacity: 0.96;
-      filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.4));
+      filter: drop-shadow(0 2px 10px rgba(0, 0, 0, 0.35));
+    }
+    html[data-theme='light'] .wordmark {
+      filter: invert(1);
     }
     .sub {
       font-size: 12px;
-      color: #b9b6ae;
+      color: var(--sp-muted);
       letter-spacing: 0.08em;
       text-transform: uppercase;
     }
     .track {
-      margin-top: 10px;
+      margin-top: 8px;
       width: 100%;
       height: 3px;
       border-radius: 999px;
-      background: rgba(255, 252, 245, 0.12);
+      background: var(--sp-track);
       overflow: hidden;
     }
     .fill {
       height: 100%;
       width: 25%;
       border-radius: 999px;
-      background: linear-gradient(90deg, #d4896a, #e9b97e);
+      background: var(--sp-fill);
       transition: width 260ms cubic-bezier(0.16, 1, 0.3, 1);
     }
     .stage {
-      margin-top: 4px;
+      margin-top: 2px;
       font-size: 12px;
-      color: #b9b6ae;
+      color: var(--sp-muted);
       display: flex;
       justify-content: space-between;
       width: 100%;
     }
     .step-code {
       font-family: "JetBrains Mono", Consolas, monospace;
-      color: #d4896a;
+      font-variant-numeric: tabular-nums;
+      color: var(--sp-accent);
     }
     .error-box {
       display: none;
-      margin-top: 10px;
-      padding: 8px 10px;
-      border-radius: 8px;
+      margin-top: 8px;
+      padding: 10px 12px;
+      border-radius: 10px;
       background: rgba(224, 98, 89, 0.14);
-      border: 1px solid rgba(224, 98, 89, 0.35);
+      border: 1px solid rgba(224, 98, 89, 0.36);
       color: #f7c3be;
       font-size: 12px;
       line-height: 1.45;
       width: 100%;
       text-align: left;
       -webkit-app-region: no-drag;
+    }
+    html[data-theme='light'] .error-box {
+      background: rgba(214, 69, 69, 0.08);
+      border-color: rgba(214, 69, 69, 0.28);
+      color: #a62626;
+    }
+    .error-msg {
+      max-height: 68px;
+      overflow-y: auto;
+      user-select: text;
+      word-break: break-word;
+    }
+    .error-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 8px;
+    }
+    .error-btn {
+      border: 1px solid var(--sp-border);
+      background: var(--sp-btn-bg);
+      color: var(--sp-fg);
+      border-radius: 6px;
+      padding: 4px 10px;
+      font-size: 12px;
+      cursor: pointer;
+    }
+    .error-btn:hover {
+      background: var(--sp-btn-hover);
     }
   </style>
 </head>
@@ -133,22 +224,49 @@
     <canvas id="orbit"></canvas>
     <div class="content">
       <div class="brand-lockup">
-        <div class="emblem-wrap"><img src="./axis-mark-light.png" alt="Axis" /></div>
+        <div class="emblem-wrap"><img id="emblem" src="./axis-mark-light.png" alt="Axis" /></div>
         <img class="wordmark" src="./axis-wordmark.png" alt="Axis-Evo" />
       </div>
-      <div class="sub">Local Agent Workbench 0.2</div>
+      <div id="sub" class="sub">Local Agent Workbench 0.2</div>
       <div class="track"><div id="fill" class="fill"></div></div>
       <div class="stage">
         <span id="label">正在启动本地运行时</span>
         <span id="code" class="step-code">01 / 04</span>
       </div>
-      <div id="err" class="error-box"></div>
+      <div id="err" class="error-box" role="alert">
+        <div id="err-msg" class="error-msg"></div>
+        <div class="error-actions">
+          <button id="copy-err" type="button" class="error-btn">复制报错</button>
+          <button id="close-err" type="button" class="error-btn">关闭</button>
+        </div>
+      </div>
     </div>
   </div>
   <script>
+    const params = new URLSearchParams(window.location.search);
+    const theme = params.get('theme') === 'light' ? 'light' : 'dark';
+    const uiStyle = params.get('uiStyle') === 'obsidian-prism' ? 'obsidian-prism' : 'default';
+    const version = params.get('version');
+    document.documentElement.dataset.theme = theme;
+    document.documentElement.dataset.uiStyle = uiStyle;
+    const emblem = document.getElementById('emblem');
+    if (emblem) {
+      emblem.src = theme === 'dark' && uiStyle === 'obsidian-prism'
+        ? './axis-mark-dark.png'
+        : './axis-mark-light.png';
+    }
+    if (version) {
+      document.getElementById('sub').textContent = `Local Agent Workbench ${version}`;
+    }
+
+    const css = getComputedStyle(document.documentElement);
+    const orbitRgb = css.getPropertyValue('--sp-orbit-rgb').trim() || '212, 137, 106';
+    const dotColor = css.getPropertyValue('--sp-dot').trim() || '#e7b867';
+    const reduceMotion = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
     const canvas = document.getElementById('orbit');
     const ctx = canvas.getContext('2d');
-    let t = 0;
+    let t = 0.6;
     function resize() {
       const dpr = window.devicePixelRatio || 1;
       canvas.width = canvas.clientWidth * dpr;
@@ -156,7 +274,7 @@
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     }
     resize();
-    function frame() {
+    function drawOrbit() {
       const w = canvas.clientWidth, h = canvas.clientHeight;
       ctx.clearRect(0, 0, w, h);
       ctx.save();
@@ -166,21 +284,36 @@
         const rx = 144 + r * 36, ry = 64 + r * 20;
         ctx.beginPath();
         ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
-        ctx.strokeStyle = `rgba(212, 137, 106, ${0.14 - r * 0.03})`;
+        ctx.strokeStyle = `rgba(${orbitRgb}, ${0.15 - r * 0.03})`;
         ctx.lineWidth = 1;
         ctx.stroke();
         const a = t * (0.45 - r * 0.1) + r * 2.1;
         const px = Math.cos(a) * rx, py = Math.sin(a) * ry;
         ctx.beginPath();
         ctx.arc(px, py, 2.3, 0, Math.PI * 2);
-        ctx.fillStyle = '#e7b867';
+        ctx.fillStyle = dotColor;
         ctx.fill();
       }
       ctx.restore();
-      t += 0.025;
-      requestAnimationFrame(frame);
+    }
+    function frame() {
+      drawOrbit();
+      if (!reduceMotion) {
+        t += 0.025;
+        requestAnimationFrame(frame);
+      }
     }
     frame();
+
+    let latestError = '';
+    document.getElementById('copy-err').addEventListener('click', () => {
+      if (!latestError || !navigator.clipboard) return;
+      navigator.clipboard.writeText(latestError).then(() => {
+        document.getElementById('copy-err').textContent = '已复制';
+      }).catch(() => {});
+    });
+    document.getElementById('close-err').addEventListener('click', () => window.close());
+
     window.__axisSplash = {
       setStage(step, text) {
         const clamped = Math.max(1, Math.min(4, step));
@@ -189,9 +322,9 @@
         document.getElementById('code').textContent = `0${clamped} / 04`;
       },
       showError(message) {
-        const box = document.getElementById('err');
-        box.textContent = message;
-        box.style.display = 'block';
+        latestError = String(message || '未知启动错误');
+        document.getElementById('err-msg').textContent = latestError;
+        document.getElementById('err').style.display = 'block';
       },
     };
   </script>
