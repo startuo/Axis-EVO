@@ -15,41 +15,12 @@ from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from .release_meta import RELEASE, RELEASES
+from .release_meta import FINAL_RELEASE_NUMBER, RELEASE, RELEASES, installer_name, matches_version_tuple, version_tuple
 from .schemas import ApiError, no_redirected_parents, strict_json
 
 
 MAX_INSTALLER_BYTES = 128 * 1024 * 1024
 _MAX_FEED_BYTES = 64 * 1024
-_LEGACY_VERSIONS = {
-    '0.1.0 Preview M9.5': (0, 1, 0, 95),
-    '0.1.0 Preview M10': (0, 1, 0, 100),
-    '0.1.0 Preview M10.1': (0, 1, 0, 101),
-    '0.1.0 Preview M11': (0, 1, 0, 110),
-    '0.1.0 Preview M12': (0, 1, 0, 120),
-}
-_NUMBER = r'(?:0|[1-9][0-9]{0,4})'
-_BASE = rf'({_NUMBER})\.({_NUMBER})\.({_NUMBER})'
-_VERSION = re.compile(rf'{_BASE}(?: Preview M[0-9]+(?:\.[0-9]+)?| Preview ({_NUMBER})|-preview\.({_NUMBER}))?\Z')
-_INSTALLER = re.compile(
-    rf'Axis-Evo-{_BASE}(?:-Preview-M[0-9]+(?:\.[0-9]+)?|-Preview-{_NUMBER}|-preview\.{_NUMBER})?-Setup\.exe\Z')
-_FINAL = 65535
-
-
-def _version_tuple(value):
-    if not isinstance(value, str) or not (match := _VERSION.fullmatch(value)):
-        return None
-    if value in _LEGACY_VERSIONS:
-        return _LEGACY_VERSIONS[value]
-    if ' Preview M' in value:
-        return None
-    base = tuple(map(int, match.groups()[:3]))
-    serial = match[4] or match[5]
-    if any(part > _FINAL for part in base) or serial is not None and not 1 <= int(serial) < _FINAL:
-        return None
-    return (*base, _FINAL if serial is None else int(serial))
-
-
 _HASH = re.compile(r'[a-f0-9]{64}\Z')
 _FIELDS = {'version','versionTuple','channel','installerName','installerUrl','sha256','sizeBytes',
     'minMemorySchemaVersion','releaseNotes','publishedAt'}
@@ -103,26 +74,23 @@ class _Redirect(HTTPRedirectHandler):
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
 
-def _channel_allowed(channel, version_tuple):
-    if type(channel) is not str or version_tuple is None:
+def _channel_allowed(channel, parsed_version):
+    if type(channel) is not str or parsed_version is None:
         return False
     if channel == 'stable':
-        return RELEASE['channel'] in ('preview', 'stable') and version_tuple[3] == _FINAL
+        return RELEASE['channel'] in ('preview', 'stable') and parsed_version[3] == FINAL_RELEASE_NUMBER
     return channel == RELEASE['channel']
 
 
 def _manifest(raw):
     try:
         value = strict_json(raw, _MAX_FEED_BYTES)
-        parsed = _version_tuple(value.get('version')) if type(value) is dict else None
+        parsed = version_tuple(value.get('version')) if type(value) is dict else None
         valid = (type(value) is dict and value.keys() == _FIELDS and
                  all(type(value[key]) is str for key in ('version','channel','installerName','installerUrl','sha256','releaseNotes','publishedAt')) and
-                 _VERSION.fullmatch(value['version']) and _INSTALLER.fullmatch(value['installerName']) and
-                 value['installerName'] == 'Axis-Evo-' + value['version'].replace(' ','-') + '-Setup.exe' and
-                 _channel_allowed(value['channel'], parsed) and _HASH.fullmatch(value['sha256']) and
-                 type(value['versionTuple']) is list and len(value['versionTuple']) == 4 and
-                 all(type(part) is int and 0 <= part <= 65535 for part in value['versionTuple']) and
-                 tuple(value['versionTuple']) == parsed and
+                 _channel_allowed(value['channel'], parsed) and
+                 value['installerName'] == installer_name(value['version']) and _HASH.fullmatch(value['sha256']) and
+                 matches_version_tuple(value['versionTuple'], parsed) and
                  type(value['sizeBytes']) is int and 0 < value['sizeBytes'] <= MAX_INSTALLER_BYTES and
                  type(value['minMemorySchemaVersion']) is int and 1 <= value['minMemorySchemaVersion'] <= 65535 and
                  len(value['releaseNotes']) <= 8192 and len(value['publishedAt']) <= 40)
@@ -181,7 +149,7 @@ class DesktopUpdater:
         self.state = _checked(Path(state).absolute())
         self.updates = self.state / 'updates'
         self.signal = launch_update
-        installed_tuple = _version_tuple(installed_version)
+        installed_tuple = version_tuple(installed_version)
         self.installed_version = installed_version if installed_tuple is not None else RELEASE['version']
         self.installed_tuple = installed_tuple or tuple(RELEASE['versionTuple'])
         self.feed_dir = None

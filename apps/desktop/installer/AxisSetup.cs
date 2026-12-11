@@ -26,19 +26,10 @@ namespace AxisEvo.Installer
 
         private static string ResolveProductVersion()
         {
-            try
-            {
-                var attr = (AssemblyInformationalVersionAttribute)Attribute.GetCustomAttribute(
-                    Assembly.GetExecutingAssembly(),
-                    typeof(AssemblyInformationalVersionAttribute)
-                );
-                if (attr != null && !String.IsNullOrWhiteSpace(attr.InformationalVersion))
-                {
-                    return attr.InformationalVersion.Trim();
-                }
-            }
-            catch { }
-            return "0.2.0-preview.1";
+            var version = Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>();
+            if (version == null)
+                throw new InvalidOperationException("安装程序缺少发布版本。");
+            return version.InformationalVersion;
         }
 
         [DllImport("user32.dll")]

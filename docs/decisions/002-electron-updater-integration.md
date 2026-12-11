@@ -1,6 +1,6 @@
 # ADR 002　Electron 安装与更新契约
 
-状态为待决策与联调。适用于后续桌面安装链路验收。
+发布版本契约已实施。更新接管、安装目录保护与真实升级待联调验收。
 
 ## 已核对的契约
 
@@ -10,7 +10,7 @@
 | 旧更新器 | `web_api/updater.py` 校验 Feed 中的 128 MiB 上限，`desktop/windows/AxisLauncher.cs` 也独立校验 128 MiB。 |
 | 命令和宿主 | NSIS 宿主接收 `AXIS_APPLY_UPDATE`，使用 `/S` 和 `/D=`。Electron SFX 使用 `--silent` 和 `--dir=`。Electron 启动路径目前负责启动阶段和就绪，缺少对应的更新信号处理。 |
 | Feed 生产 | 旧 NSIS 构建脚本生成 `latest.json`。Electron SFX 打包链缺少匹配的 manifest 生产者。 |
-| 版本来源 | 默认更新源使用 Python 发布元数据。Electron 的 `--installed-version` 只在显式设置 `AXIS_FEED_URL` 时传给后端。真实 Electron 探针在包版本滞后时选中了旧版本。本地 Feed 夹具验证了后端用该值比较时会提示更新。 |
+| 版本来源 | `web_api/release-meta.json` 驱动 Electron 主进程与预加载、包内应用版本、后端和安装器。Electron 对默认及显式 Feed 都传宿主版本；旧启动器无版本参数时使用后端发布元数据。Windows 打包校验 ASAR 应用版本并记录摘要，SFX 与 Velopack 复核后再封装。 |
 | 数据目录 | 并行交接中的 Electron 默认状态根是 `%LOCALAPPDATA%\Axis-Evo\Preview`，Python SQLite 数据位于其 `data` 子目录。默认安装根 `%LOCALAPPDATA%\Axis-Evo` 会被现有卸载实现递归删除，包含默认状态根。 |
 | 升级前热备 | Python 在交接前检查存在的 Agent、记忆和 Runtime SQLite 库，各自取得一致的快照并通过完整性检查。任一库失败都会拦截交接。后续宿主仍需保证备份位置在升级和卸载期间可用。 |
 

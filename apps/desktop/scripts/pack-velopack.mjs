@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { releaseVersion, requireCurrentPackedRelease } from './release-meta.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -14,6 +15,7 @@ const outDir = resolve(desktopRoot, 'release/velopack');
 if (!existsSync(unpackedDir)) {
   throw new Error(`Missing unpacked Electron directory: ${unpackedDir}. Run pnpm pack:win first.`);
 }
+requireCurrentPackedRelease(unpackedDir);
 mkdirSync(outDir, { recursive: true });
 
 // 自动发现本机 .local/tools/vpk.exe 或全局 PATH 中的 vpk
@@ -34,7 +36,7 @@ const args = [
   'pack',
   '--packId', 'AxisEvo',
   '--packTitle', 'Axis-Evo',
-  '--packVersion', '0.2.0-preview.1',
+  '--packVersion', releaseVersion,
   '--packDir', unpackedDir,
   '--mainExe', 'Axis-Evo.exe',
   '--outputDir', outDir,

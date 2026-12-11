@@ -1,6 +1,6 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
-declare const __AXIS_VERSION__: string | undefined;
+declare const __AXIS_VERSION__: string;
 
 export interface ThemeSyncPayload {
   theme: 'dark' | 'light';
@@ -61,7 +61,7 @@ const bridge: AxisDesktopBridge = {
   isElectron: true,
   frameless: true,
   platform: process.platform,
-  version: readArg('--axis-version=') || (typeof __AXIS_VERSION__ === 'string' ? __AXIS_VERSION__ : '0.2.0-preview.1'),
+  version: __AXIS_VERSION__,
   notifyTheme(payload: ThemeSyncPayload) {
     ipcRenderer.send('axis:theme:sync', payload);
   },

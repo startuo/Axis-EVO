@@ -17,15 +17,8 @@ DESKTOP_ROOT = SCRIPT_DIR.parent
 REPO_ROOT = DESKTOP_ROOT.parents[1]
 STAGE_DIR = DESKTOP_ROOT / 'stage'
 
-
-def read_release_version() -> str:
-    meta_path = REPO_ROOT / 'web_api/release-meta.json'
-    if meta_path.exists():
-        meta = json.loads(meta_path.read_text(encoding='utf-8'))
-        version = str(meta.get('version', '')).strip()
-        if version:
-            return version
-    return '0.2.0-preview.1'
+sys.path.insert(0, str(REPO_ROOT))
+from web_api.release_meta import RELEASE
 
 
 def sha256_file(path: Path) -> str:
@@ -105,7 +98,7 @@ def main() -> None:
     frontend = backend_dir / 'web/dist'
     manifest = {
         'product': 'Axis-Evo',
-        'version': read_release_version(),
+        'version': RELEASE['version'],
         'frontendFiles': [
             f.relative_to(frontend).as_posix()
             for f in sorted(frontend.rglob('*'))

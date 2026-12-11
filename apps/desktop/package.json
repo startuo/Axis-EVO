@@ -8,10 +8,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "build": "node scripts/build-electron.mjs",
     "dev": "node scripts/build-electron.mjs && electron .",
-    "pack:win": "node scripts/build-electron.mjs && node scripts/pack-win.mjs",
+    "pack:win": "node scripts/pack-win.mjs",
     "pack:velopack": "node scripts/pack-velopack.mjs"
   },
   "devDependencies": {
+    "@electron/asar": "3.4.1",
     "@types/node": "^24.10.1",
     "electron": "^45.6.1",
     "electron-builder": "^26.18.0",

@@ -5,8 +5,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
 
-declare const __AXIS_VERSION__: string | undefined;
-const APP_VERSION = typeof __AXIS_VERSION__ === 'string' && __AXIS_VERSION__ ? __AXIS_VERSION__ : '0.2.0-preview.1';
+declare const __AXIS_VERSION__: string;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
@@ -299,7 +298,7 @@ function createSplashWindow(repoRoot: string): BrowserWindow {
     query: {
       theme: windowState.theme,
       uiStyle: windowState.uiStyle || 'default',
-      version: app.getVersion() || APP_VERSION,
+      version: __AXIS_VERSION__,
     },
   });
   return win;
@@ -342,10 +341,9 @@ function startPythonRuntime(repoRoot: string, stateDir: string): Promise<string>
   return new Promise((resolveUrl, rejectUrl) => {
     mkdirSync(stateDir, { recursive: true });
     const pythonExe = resolvePythonExecutable(repoRoot);
-    const args = ['-u', '-m', 'examples.windows_preview', stateDir];
+    const args = ['-u', '-m', 'examples.windows_preview', stateDir, '--installed-version', __AXIS_VERSION__];
     if (process.env.AXIS_FEED_URL) {
       args.push('--feed-url', process.env.AXIS_FEED_URL);
-      args.push('--installed-version', app.getVersion() || APP_VERSION);
     }
 
     const pyPaths = [join(repoRoot, 'src'), repoRoot];
@@ -622,10 +620,7 @@ async function bootstrap(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      additionalArguments: [
-        `--axis-version=${app.getVersion() || APP_VERSION}`,
-        `--axis-initial-appearance=${savedAppearanceB64}`,
-      ],
+      additionalArguments: [`--axis-initial-appearance=${savedAppearanceB64}`],
     },
   });
   mainWindow = win;

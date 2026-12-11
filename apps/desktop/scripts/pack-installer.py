@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -16,24 +17,12 @@ REPO_ROOT = DESKTOP_ROOT.parents[1]
 UNPACKED_DIR = DESKTOP_ROOT / 'release/win-unpacked'
 OUT_DIR = DESKTOP_ROOT / 'release/installer'
 
+sys.path.insert(0, str(REPO_ROOT))
+from web_api.release_meta import CONTAINER_VERSION, INSTALLER_NAME, RELEASE, RELEASE_META_PATH
 
-def load_release_meta() -> tuple[str, str]:
-    meta_path = REPO_ROOT / 'web_api/release-meta.json'
-    if meta_path.exists():
-        meta = json.loads(meta_path.read_text(encoding='utf-8'))
-        version = str(meta.get('version', '')).strip() or '0.2.0-preview.1'
-        raw_tuple = meta.get('versionTuple')
-        if isinstance(raw_tuple, list) and len(raw_tuple) == 4:
-            pe_version = '.'.join(str(int(n)) for n in raw_tuple)
-        else:
-            pe_version = '0.2.0.1'
-        return version, pe_version
-    return '0.2.0-preview.1', '0.2.0.1'
-
-
-VERSION, PE_VERSION = load_release_meta()
-SETUP_NAME = f'Axis-Evo-{VERSION}-Setup.exe'
-PORTABLE_NAME = f'Axis-Evo-{VERSION}-win-x64-portable.zip'
+VERSION = RELEASE['version']
+PE_VERSION = '.'.join(map(str, RELEASE['versionTuple']))
+PORTABLE_NAME = f'Axis-Evo-{CONTAINER_VERSION}-win-x64-portable.zip'
 
 
 def sha256_file(path: Path) -> str:
@@ -77,7 +66,7 @@ def compile_stub(stub_exe: Path, version_cs: Path) -> None:
         '[assembly: AssemblyCompany("Axis-Evo")]\n'
         f'[assembly: AssemblyVersion("{PE_VERSION}")]\n'
         f'[assembly: AssemblyFileVersion("{PE_VERSION}")]\n'
-        f'[assembly: AssemblyInformationalVersion("{VERSION}")]\n',
+        f'[assembly: AssemblyInformationalVersion({json.dumps(VERSION)})]\n',
         encoding='utf-8',
     )
 
@@ -107,9 +96,16 @@ def compile_stub(stub_exe: Path, version_cs: Path) -> None:
 def main() -> None:
     if not (UNPACKED_DIR / 'Axis-Evo.exe').exists():
         raise RuntimeError(f'Missing unpacked Electron app at {UNPACKED_DIR}; run pnpm --filter @axis/desktop pack:win first')
+    bundled_backend = UNPACKED_DIR / 'resources/app-backend'
+    bundled_release = bundled_backend / 'web_api/release-meta.json'
+    if not bundled_release.is_file() or bundled_release.read_bytes() != RELEASE_META_PATH.read_bytes():
+        raise RuntimeError('The unpacked app uses different release metadata. Run pack:win again.')
+    manifest = json.loads((bundled_backend / 'install-manifest.json').read_text(encoding='utf-8'))
+    if manifest.get('version') != VERSION or manifest.get('electronAppSha256') != sha256_file(UNPACKED_DIR / 'resources/app.asar'):
+        raise RuntimeError('The unpacked app failed release verification. Run pack:win again.')
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    setup_path = OUT_DIR / SETUP_NAME
+    setup_path = OUT_DIR / INSTALLER_NAME
     portable_path = OUT_DIR / PORTABLE_NAME
 
     with tempfile.TemporaryDirectory(prefix='axis-setup-build-') as tmp:
@@ -132,7 +128,7 @@ def main() -> None:
                 payload_sha.update(chunk)
         print(f'    Payload ZIP size: {payload_len / 1024 / 1024:.2f} MB', flush=True)
 
-        print(f'3/4 Assembling self-verifying {SETUP_NAME}...', flush=True)
+        print(f'3/4 Assembling self-verifying {INSTALLER_NAME}...', flush=True)
         offset = len(stub_bytes)
         trailer = struct.pack('<QQ', offset, payload_len) + payload_sha.digest() + TRAILER_MAGIC
         assert len(trailer) == 56
@@ -144,7 +140,7 @@ def main() -> None:
             out.write(trailer)
 
         print(f'4/4 Building portable archive {PORTABLE_NAME} and SHA256SUMS.txt...', flush=True)
-        build_zip(UNPACKED_DIR, portable_path, root_prefix=f'Axis-Evo-{VERSION}')
+        build_zip(UNPACKED_DIR, portable_path, root_prefix=f'Axis-Evo-{CONTAINER_VERSION}')
 
     lines = []
     for artifact in (setup_path, portable_path):

@@ -19,7 +19,7 @@ def main():
     network = state / 'network.json'
     assets = Path(__file__).resolve().parents[1] / 'web' / 'dist'
     updater = DesktopUpdater(state, lambda name,sha:print(f'AXIS_APPLY_UPDATE {sha} {name}',flush=True),
-        feed_url=args.feed_url,installed_version=args.installed_version if args.feed_url else None)
+        feed_url=args.feed_url,installed_version=args.installed_version)
     serve(state / 'data', network if network.exists() else None, 0, assets, desktop=True,desktop_updater=updater)
 
 
