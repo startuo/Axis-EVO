@@ -1,16 +1,18 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Globalization;
 using System.IO;
 using System.IO.Compression;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Forms;
+using AxisEvo.Installation;
 using Microsoft.Win32;
 
 namespace AxisEvo.Installer
@@ -22,7 +24,6 @@ namespace AxisEvo.Installer
         internal const string Publisher = "Axis-Evo";
         internal const string UninstallSubKey = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\AxisEvo";
         internal const string TrailerMagic = "AXSFX002";
-        internal const int TrailerSize = 56; // 8 offset + 8 length + 32 sha256 + 8 magic
 
         private static string ResolveProductVersion()
         {
@@ -131,32 +132,16 @@ namespace AxisEvo.Installer
 
             try
             {
-                InstallerEngine.StopRunningProcesses(installDir);
-                if (!skipRegistry)
+                string root = InstallOwnership.Root(installDir);
+                using (new InstallLock())
                 {
-                    InstallerEngine.RemoveShortcuts();
-                    try { Registry.CurrentUser.DeleteSubKeyTree(UninstallSubKey, false); } catch { }
-                }
-                if (Directory.Exists(installDir))
-                {
-                    string self = Path.GetFullPath(Application.ExecutablePath);
-                    string fullDir = Path.GetFullPath(installDir);
-                    if (self.StartsWith(fullDir, StringComparison.OrdinalIgnoreCase))
-                    {
-                        // 自身位于安装目录内时，通过 cmd 延时清理目录
-                        var psi = new ProcessStartInfo("cmd.exe",
-                            "/C ping 127.0.0.1 -n 3 > nul & rmdir /S /Q \"" + fullDir + "\"")
-                        {
-                            CreateNoWindow = true,
-                            UseShellExecute = false,
-                            WindowStyle = ProcessWindowStyle.Hidden,
-                        };
-                        Process.Start(psi);
-                    }
-                    else
-                    {
-                        Directory.Delete(fullDir, true);
-                    }
+                    var owned = InstallOwnership.Read(root);
+                    if (owned == null)
+                        throw new InvalidDataException("缺少安装文件清单，请先用新版安装包原位修复。");
+                    InstallerEngine.StopRunningProcesses(root);
+                    InstallOwnership.Retire(root, owned, null);
+                    if (!skipRegistry) InstallerEngine.RemoveSystemEntries(root);
+                    InstallerEngine.RemoveUninstaller(root);
                 }
                 if (!silent)
                 {
@@ -181,44 +166,14 @@ namespace AxisEvo.Installer
 
     internal static class InstallerEngine
     {
-        internal struct PayloadInfo
-        {
-            public long Offset;
-            public long Length;
-            public byte[] ExpectedSha256;
-        }
-
-        internal static PayloadInfo ReadPayloadInfo(string exePath)
-        {
-            using (var fs = new FileStream(exePath, FileMode.Open, FileAccess.Read, FileShare.Read))
-            {
-                if (fs.Length < Program.TrailerSize)
-                    throw new InvalidDataException("安装包结构不完整（缺少载荷尾标）。");
-
-                fs.Seek(-Program.TrailerSize, SeekOrigin.End);
-                byte[] trailer = new byte[Program.TrailerSize];
-                int read = fs.Read(trailer, 0, trailer.Length);
-                if (read != Program.TrailerSize)
-                    throw new InvalidDataException("无法读取安装包尾标。");
-
-                string magic = Encoding.ASCII.GetString(trailer, 48, 8);
-                if (magic != Program.TrailerMagic)
-                    throw new InvalidDataException("安装包魔数校验失败。");
-
-                long offset = BitConverter.ToInt64(trailer, 0);
-                long length = BitConverter.ToInt64(trailer, 8);
-                if (offset <= 0 || length <= 0 || offset + length + Program.TrailerSize != fs.Length)
-                    throw new InvalidDataException("安装包载荷边界异常。");
-
-                byte[] sha = new byte[32];
-                Buffer.BlockCopy(trailer, 16, sha, 0, 32);
-                return new PayloadInfo { Offset = offset, Length = length, ExpectedSha256 = sha };
-            }
-        }
-
         internal static void StopRunningProcesses(string installDir)
         {
-            string fullDir = Path.GetFullPath(installDir).TrimEnd('\\') + "\\";
+            var executables = new HashSet<string>(InstallOwnership.Names)
+            {
+                Path.Combine(installDir, "Axis-Evo.exe"),
+                Path.Combine(installDir, @"resources\runtime\python.exe"),
+                Path.Combine(installDir, @"resources\runtime\pythonw.exe"),
+            };
             bool stoppedAny = false;
             foreach (string procName in new[] { "Axis-Evo", "python", "pythonw" })
             {
@@ -229,7 +184,7 @@ namespace AxisEvo.Installer
                         try
                         {
                             string path = p.MainModule != null ? p.MainModule.FileName : null;
-                            if (!String.IsNullOrEmpty(path) && path.StartsWith(fullDir, StringComparison.OrdinalIgnoreCase))
+                            if (executables.Contains(path))
                             {
                                 p.Kill();
                                 p.WaitForExit(4000);
@@ -245,28 +200,55 @@ namespace AxisEvo.Installer
             if (stoppedAny) Thread.Sleep(280);
         }
 
-        private static void RetireStaleWebAssets(string targetRoot)
+        private static Dictionary<string, ZipArchiveEntry> CheckArchive(ZipArchive archive, string root)
         {
-            string assetsDir = Path.Combine(targetRoot, "resources", "app-backend", "web", "dist", "assets");
-            if (!Directory.Exists(assetsDir)) return;
-            try
+            var entries = new Dictionary<string, ZipArchiveEntry>(InstallOwnership.Names);
+            var paths = new HashSet<string>(InstallOwnership.Names);
+            foreach (var entry in archive.Entries)
             {
-                foreach (string file in Directory.GetFiles(assetsDir))
-                {
-                    try { File.Delete(file); } catch { }
-                }
+                string name = entry.FullName.Replace('\\', '/');
+                string path = InstallOwnership.Resolve(root, name);
+                if (!paths.Add(path)) throw new InvalidDataException("安装包包含重复文件路径。");
+                InstallPaths.Exists(path, true);
+                entries.Add(name, entry);
             }
-            catch { }
+            if (!entries.ContainsKey("Axis-Evo.exe")) throw new InvalidDataException("安装包缺少桌面程序。");
+            foreach (string path in paths)
+                for (string parent = Path.GetDirectoryName(path); !InstallOwnership.Names.Equals(parent, root); parent = Path.GetDirectoryName(parent))
+                    if (paths.Contains(parent)) throw new InvalidDataException("安装文件与父目录冲突。");
+            return entries;
         }
 
-        private static void ExtractEntryWithRetry(ZipArchiveEntry entry, string destPath)
+        private static byte[] ExtractEntryWithRetry(ZipArchiveEntry entry, string destPath)
         {
             int[] delaysMs = { 120, 240, 480, 800, 1200 };
+            string temporary = Path.Combine(Path.GetDirectoryName(destPath), ".axis-file-" + Guid.NewGuid().ToString("N") + ".tmp");
+            try
+            {
+                byte[] digest;
+                using (var input = entry.Open())
+                using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write))
+                using (var sha = SHA256.Create())
+                using (var hashed = new CryptoStream(output, sha, CryptoStreamMode.Write, true))
+                {
+                    input.CopyTo(hashed);
+                    hashed.FlushFinalBlock();
+                    digest = sha.Hash;
+                }
+                File.SetLastWriteTime(temporary, entry.LastWriteTime.LocalDateTime);
+                ReplaceWithRetry(temporary, destPath, delaysMs);
+                return digest;
+            }
+            finally { File.Delete(temporary); }
+        }
+
+        private static void ReplaceWithRetry(string temporary, string destPath, int[] delaysMs)
+        {
             for (int attempt = 0; ; attempt++)
             {
                 try
                 {
-                    entry.ExtractToFile(destPath, true);
+                    InstallOwnership.Replace(temporary, destPath);
                     return;
                 }
                 catch (IOException)
@@ -288,9 +270,15 @@ namespace AxisEvo.Installer
             bool registerSystemEntries,
             Action<int, string> onProgress)
         {
+            string root = InstallOwnership.Root(installDir);
+            using (new InstallLock())
+                Install(root, InstallOwnership.Read(root), createDesktopShortcut, registerSystemEntries, onProgress);
+        }
+
+        private static void Install(string targetRoot, Dictionary<string, byte[]> previous, bool createDesktopShortcut,
+            bool registerSystemEntries, Action<int, string> onProgress)
+        {
             string selfExe = Path.GetFullPath(Application.ExecutablePath);
-            string targetRoot = Path.GetFullPath(installDir);
-            string targetRootWithSep = targetRoot.TrimEnd('\\') + "\\";
 
             Action<int, string> report = (pct, msg) =>
             {
@@ -298,7 +286,11 @@ namespace AxisEvo.Installer
             };
 
             report(6, "正在校验安装包完整性...");
-            PayloadInfo payload = ReadPayloadInfo(selfExe);
+            SfxTrailer payload;
+            using (var source = File.OpenRead(selfExe))
+                payload = SfxTrailer.Read(source, Program.TrailerMagic);
+            if (payload == null) throw new InvalidDataException("安装包结构不完整（缺少载荷尾标）。");
+            var installed = new Dictionary<string, byte[]>(InstallOwnership.Names);
 
             // 1. 独立验证载荷 SHA-256 并写入临时 ZIP 流供解压
             string tempZip = Path.Combine(Path.GetTempPath(), "axis-evo-payload-" + Guid.NewGuid().ToString("N") + ".zip");
@@ -322,40 +314,25 @@ namespace AxisEvo.Installer
                         report(pct, "正在校验安装包 SHA-256...");
                     }
                     sha.TransformFinalBlock(new byte[0], 0, 0);
-                    if (!BytesEqual(sha.Hash, payload.ExpectedSha256))
+                    if (!BytesEqual(sha.Hash, payload.Sha256))
                         throw new InvalidDataException("安装包 SHA-256 完整性校验失败，请重新下载。");
                 }
 
-                report(26, "正在准备安装目录并清理旧版前端静态资源...");
-                StopRunningProcesses(targetRoot);
-                Directory.CreateDirectory(targetRoot);
-                RetireStaleWebAssets(targetRoot);
-
-                // 2. 安全解压所有应用文件（含 Zip-Slip 防护与短暂占用重试）
                 using (var archive = ZipFile.OpenRead(tempZip))
                 {
-                    int total = Math.Max(1, archive.Entries.Count);
+                    var entries = CheckArchive(archive, targetRoot);
+                    report(26, "正在准备安装目录...");
+                    StopRunningProcesses(targetRoot);
+                    Directory.CreateDirectory(targetRoot);
+                    int total = entries.Count;
                     int done = 0;
-                    foreach (var entry in archive.Entries)
+                    foreach (var entry in entries)
                     {
                         done++;
-                        string relative = entry.FullName.Replace('/', '\\');
-                        if (String.IsNullOrEmpty(relative)) continue;
-
-                        string destPath = Path.GetFullPath(Path.Combine(targetRoot, relative));
-                        if (!destPath.StartsWith(targetRootWithSep, StringComparison.OrdinalIgnoreCase))
-                            throw new InvalidDataException("检测到非法越界路径：" + entry.FullName);
-
-                        if (relative.EndsWith("\\"))
-                        {
-                            Directory.CreateDirectory(destPath);
-                        }
-                        else
-                        {
-                            string parent = Path.GetDirectoryName(destPath);
-                            if (!String.IsNullOrEmpty(parent)) Directory.CreateDirectory(parent);
-                            ExtractEntryWithRetry(entry, destPath);
-                        }
+                        string destPath = InstallOwnership.Resolve(targetRoot, entry.Key);
+                        InstallPaths.Exists(destPath, true);
+                        Directory.CreateDirectory(Path.GetDirectoryName(destPath));
+                        installed.Add(entry.Key, ExtractEntryWithRetry(entry.Value, destPath));
 
                         if (done % 18 == 0 || done == total)
                         {
@@ -370,22 +347,10 @@ namespace AxisEvo.Installer
                 try { if (File.Exists(tempZip)) File.Delete(tempZip); } catch { }
             }
 
-            // 3. 写出精简版卸载器（仅拷贝不含载荷的 stub，小于 50KB）
             report(90, "正在生成卸载程序与系统快捷方式...");
-            string uninstallerPath = Path.Combine(targetRoot, "Uninstall.exe");
-            using (var src = new FileStream(selfExe, FileMode.Open, FileAccess.Read, FileShare.Read))
-            using (var dst = new FileStream(uninstallerPath, FileMode.Create, FileAccess.Write, FileShare.None))
-            {
-                byte[] buffer = new byte[64 * 1024];
-                long remaining = payload.Offset;
-                while (remaining > 0)
-                {
-                    int chunk = src.Read(buffer, 0, (int)Math.Min(buffer.Length, remaining));
-                    if (chunk <= 0) break;
-                    dst.Write(buffer, 0, chunk);
-                    remaining -= chunk;
-                }
-            }
+            InstallOwnership.Retire(targetRoot, previous, installed);
+            InstallOwnership.Publish(targetRoot, selfExe, payload.Offset, installed);
+            string uninstallerPath = Path.Combine(targetRoot, InstallOwnership.Uninstaller);
 
             string mainExe = Path.Combine(targetRoot, "Axis-Evo.exe");
             string iconPath = Path.Combine(targetRoot, "resources", "axis.ico");
@@ -425,30 +390,63 @@ namespace AxisEvo.Installer
             }
         }
 
-        internal static void RemoveShortcuts()
+        internal static void RemoveUninstaller(string installDir)
         {
-            try
+            string installed = Path.Combine(installDir, InstallOwnership.Uninstaller);
+            if (!InstallPaths.Exists(installed, true)) return;
+            if (!InstallOwnership.Names.Equals(Path.GetFullPath(Application.ExecutablePath), installed))
             {
-                string desktopLink = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory),
-                    "Axis-Evo.lnk"
-                );
-                if (File.Exists(desktopLink)) File.Delete(desktopLink);
+                File.Delete(installed);
+                return;
             }
-            catch { }
 
+            // The cleanup helper waits while the running image is still mapped, including during the success dialog.
+            string leaf = ".axis-uninstalled-" + Guid.NewGuid().ToString("N") + ".exe";
+            string renamed = Path.Combine(installDir, leaf);
+            File.Move(installed, renamed);
             try
             {
-                string startDir = Path.Combine(
-                    Environment.GetFolderPath(Environment.SpecialFolder.Programs),
-                    Program.ProductName
-                );
-                if (Directory.Exists(startDir)) Directory.Delete(startDir, true);
+                string installerPid;
+                using (Process current = Process.GetCurrentProcess())
+                    installerPid = current.Id.ToString(CultureInfo.InvariantCulture);
+                string command = "Wait-Process -Id " + installerPid + " -ErrorAction SilentlyContinue; " +
+                    "[IO.File]::Delete([IO.Path]::Combine([Environment]::CurrentDirectory, '" + leaf + "'))";
+                string powershell = Path.Combine(Environment.SystemDirectory, @"WindowsPowerShell\v1.0\powershell.exe");
+                var start = new ProcessStartInfo(powershell, "-NoLogo -NoProfile -NonInteractive -Command \"" + command + "\"")
+                {
+                    WorkingDirectory = installDir,
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                };
+                using (Process cleanup = Process.Start(start))
+                    if (cleanup == null) throw new IOException("无法清理已退出的卸载程序。");
             }
-            catch { }
+            catch
+            {
+                File.Move(renamed, installed);
+                throw;
+            }
         }
 
-        private static void CreateShortcut(string shortcutPath, string targetPath, string workDir, string iconPath, string description)
+        internal static void RemoveSystemEntries(string installDir)
+        {
+            string executable = Path.Combine(installDir, "Axis-Evo.exe");
+            string desktop = Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
+            string programs = Environment.GetFolderPath(Environment.SpecialFolder.Programs);
+            foreach (string path in new[] { Path.Combine(desktop, "Axis-Evo.lnk"), Path.Combine(programs, Program.ProductName, "Axis-Evo.lnk") })
+                if (File.Exists(path) && (File.GetAttributes(path) & FileAttributes.ReparsePoint) == 0)
+                    WithShortcut(path, shortcut =>
+                    {
+                        if (InstallOwnership.Names.Equals((string)shortcut.TargetPath, executable)) File.Delete(path);
+                    });
+
+            using (var key = Registry.CurrentUser.OpenSubKey(Program.UninstallSubKey))
+                if (key == null || !InstallOwnership.Names.Equals(key.GetValue("InstallLocation") as string, installDir)) return;
+            Registry.CurrentUser.DeleteSubKeyTree(Program.UninstallSubKey, false);
+        }
+
+        private static void WithShortcut(string path, Action<dynamic> action)
         {
             try
             {
@@ -457,12 +455,9 @@ namespace AxisEvo.Installer
                 dynamic shell = Activator.CreateInstance(shellType);
                 try
                 {
-                    dynamic shortcut = shell.CreateShortcut(shortcutPath);
-                    shortcut.TargetPath = targetPath;
-                    shortcut.WorkingDirectory = workDir;
-                    shortcut.Description = description;
-                    shortcut.IconLocation = iconPath + ",0";
-                    shortcut.Save();
+                    dynamic shortcut = shell.CreateShortcut(path);
+                    try { action(shortcut); }
+                    finally { Marshal.ReleaseComObject(shortcut); }
                 }
                 finally
                 {
@@ -470,6 +465,18 @@ namespace AxisEvo.Installer
                 }
             }
             catch { }
+        }
+
+        private static void CreateShortcut(string shortcutPath, string targetPath, string workDir, string iconPath, string description)
+        {
+            WithShortcut(shortcutPath, shortcut =>
+            {
+                shortcut.TargetPath = targetPath;
+                shortcut.WorkingDirectory = workDir;
+                shortcut.Description = description;
+                shortcut.IconLocation = iconPath + ",0";
+                shortcut.Save();
+            });
         }
 
         private static void RegisterUninstall(string installDir, string uninstallerPath, string iconPath)
@@ -499,6 +506,7 @@ namespace AxisEvo.Installer
 
     internal sealed class SetupForm : Form
     {
+        private static readonly Color StatusTextColor = Color.FromArgb(165, 161, 152);
         private readonly float dpiScale;
         private readonly bool skipSystemEntries;
         private readonly bool skipLaunch;
@@ -679,7 +687,7 @@ namespace AxisEvo.Installer
                 Text = "准备就绪，将安装独立桌面程序与本地运行环境",
                 Location = new Point(S(44), S(284)),
                 Size = new Size(S(410), S(22)),
-                ForeColor = Color.FromArgb(165, 161, 152),
+                ForeColor = StatusTextColor,
                 BackColor = Color.FromArgb(18, 18, 16),
                 Font = UiFont(12f),
             };
@@ -774,6 +782,7 @@ namespace AxisEvo.Installer
             actionBtn.Enabled = false;
             closeBtn.Enabled = false;
             actionBtn.Text = "正在安装...";
+            statusLabel.ForeColor = StatusTextColor;
 
             bool makeDesktop = desktopChk.Checked && !skipSystemEntries;
             bool regSystem = !skipSystemEntries;
@@ -796,6 +805,7 @@ namespace AxisEvo.Installer
                     {
                         installing = false;
                         installed = true;
+                        ExitCode = 0;
                         closeBtn.Enabled = true;
                         actionBtn.Enabled = true;
                         actionBtn.Text = launchChk.Checked && !skipLaunch ? "启动 Axis-Evo" : "完成";

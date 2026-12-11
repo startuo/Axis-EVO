@@ -45,6 +45,7 @@ flowchart TD
 | Edge 连接、绑定与浏览器回执 | `EdgeBridge` 拥有进程内连接和绑定，`BrowserStore` 负责持久化意图与回执 | UI 根据浏览器客户端契约展示授权与回执。 |
 | 本机展示偏好 | Web 的偏好模块与本机存储 | 主题和展示设置由 `appearance.ts`、`themePreference.ts` 和主题样式消费。 |
 | 产品发布标识 | `web_api/release-meta.json`，由 Python `release_meta.py` 和 Electron 构建读取 | Windows 打包同时投影应用版本及 PE 元组，以 ASAR 摘要绑定下游封装。安装器与更新 Feed 的宿主契约见 ADR 002。 |
+| Electron SFX 安装文件 | `InstallOwnership` 将安装根、相对路径与文件摘要写入 `Uninstall.exe` | 升级和卸载凭清单及摘要清理程序文件。安装载荷拥有同名程序路径，`Preview` 属于本地运行时。Windows 路径核验由两类安装器共享。 |
 
 灵活 Provider 支持任意合规的 HTTP 或 HTTPS Base URL，支持选中凭据、回环无密钥和保存前模型目录发现。直连、系统 HTTP 代理和自定义 HTTP 代理使用现有传输。要求通过 TLS 连接代理的配置可读取和编辑，实际发起请求前返回 `endpoint_policy`。
 

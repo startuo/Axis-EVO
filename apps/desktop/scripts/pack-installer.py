@@ -51,11 +51,12 @@ def compile_stub(stub_exe: Path, version_cs: Path) -> None:
     csc = Path(os.environ.get('SystemRoot', r'C:\Windows')) / 'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
     if not csc.exists():
         raise RuntimeError(f'Missing .NET Framework 4.8 C# compiler at {csc}')
-    source = DESKTOP_ROOT / 'installer/AxisSetup.cs'
+    sources = (DESKTOP_ROOT / 'installer/AxisSetup.cs', DESKTOP_ROOT / 'installer/InstallOwnership.cs',
+               REPO_ROOT / 'desktop/windows/InstallPaths.cs')
     icon = DESKTOP_ROOT / 'dist/axis.ico'
     mark = REPO_ROOT / 'web/public/axis-mark-light.png'
     wordmark = REPO_ROOT / 'web/public/axis-wordmark.png'
-    for req in (source, icon, mark, wordmark):
+    for req in (*sources, icon, mark, wordmark):
         if not req.exists():
             raise RuntimeError(f'Missing installer build asset: {req}')
 
@@ -87,7 +88,7 @@ def compile_stub(stub_exe: Path, version_cs: Path) -> None:
         '/r:Microsoft.CSharp.dll',
         f'/resource:{mark},axis-mark-light.png',
         f'/resource:{wordmark},axis-wordmark.png',
-        str(source),
+        *map(str, sources),
         str(version_cs),
     ]
     subprocess.run(cmd, check=True)

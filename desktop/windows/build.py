@@ -269,7 +269,7 @@ def main():
     legacy = HERE / 'legacy-m95-web.txt'
     subprocess.run([str(csc),'/nologo','/target:winexe','/platform:x64','/optimize+',
                     '/reference:System.Web.Extensions.dll',f'/resource:{legacy},AxisEvo.M95Assets',
-                    f'/out:{retire}',str(HERE / 'InstallRetirement.cs')],check=True)
+                    f'/out:{retire}',str(HERE / 'InstallRetirement.cs'),str(HERE / 'InstallPaths.cs')],check=True)
     install, uninstall = build / 'install.nsh', build / 'uninstall.nsh'
     installer_lists(stage, install, uninstall)
     nsis_started = perf_counter()
