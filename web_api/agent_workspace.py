@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from axis_evo.sandbox import WorkspacePathResolver
 from .agent_evolution_policy import MODES, read_policy
+from .agent_store import identity
 from .schemas import ApiError, no_redirected_parents, public_text
 
 MAX_FILE_BYTES = 128 * 1024
@@ -122,20 +123,40 @@ class AgentWorkspaces:
         return self.get(record['id'])
 
     def list(self):
-        return [self.get(r['id']) for r in self.store.records('workspace',limit=1000) if not r['payload'].get('internalEvaluation')]
+        return [self._view(identity(row['id']), row['payload'])
+                for row in self.store.records('workspace', limit=1000)
+                if not row['payload'].get('internalEvaluation')]
 
     def get(self, workspace_id):
         row = self.store.get(workspace_id,'workspace')
+        return self._view(workspace_id, row['payload'])
+
+    def _view(self, workspace_id, value):
         changes = list(self.store.iter_records('workspace_settings',workspace_id=workspace_id))
-        value = row['payload']
-        sources = []
-        for source in self.store.records('source',workspace_id=workspace_id,limit=100):
-            revoked = self.store.records('source_revoked',workspace_id=workspace_id,parent_id=source['id'],limit=1)
-            sources.append({'id':source['id'],**source['payload'],'enabled':not revoked})
+        sources = self._sources(workspace_id)
         settings = changes[-1]['payload'] if changes else value['policy']
         mode = read_policy(self.store, workspace_id, workspace=value)['mode'].lower()
         return {'id':workspace_id,**value,'revision':len(changes)+1,
                 'policy':{**settings, 'evolutionMode':mode},'sources':sources}
+
+    def _sources(self, workspace_id):
+        sources = self.store.records('source', workspace_id=workspace_id, limit=100)
+        if not sources:
+            return []
+        ids = [source['id'] for source in sources]
+        placeholders = ','.join('?' for _ in ids)
+        # Resolve the same latest fact for each visible source, even if newer facts concern other sources.
+        with self.store.connect() as connection:
+            rows = connection.execute(f"""
+                SELECT * FROM agent_records WHERE seq IN (
+                    SELECT MAX(seq) FROM agent_records
+                    WHERE kind='source_revoked' AND workspace_id=? AND parent_id IN ({placeholders})
+                    GROUP BY parent_id
+                )
+            """, (workspace_id, *ids))
+            revoked = {self.store._decode(row)['parentId'] for row in rows}
+        return [{'id': source['id'], **source['payload'], 'enabled': source['id'] not in revoked}
+                for source in sources]
 
     def settings_change(self, workspace_id, body):
         current = self.get(workspace_id)['policy']
@@ -173,12 +194,17 @@ class AgentWorkspaces:
         return self.get(workspace_id)
 
     def revoke_source(self, workspace_id, source_id):
+        if source_id == 'workspace':
+            fail('SOURCE_NOT_AUTHORIZED','只能撤销附加来源。',403)
         self.source(workspace_id, source_id)
         self.store.append('source_revoked',{'reason':'USER_REVOKED'},workspace_id,source_id)
         return self.get(workspace_id)
 
     def source(self, workspace_id, source_id='workspace'):
-        workspace = self.get(workspace_id)
+        return self._select_source(self.get(workspace_id), source_id)
+
+    @staticmethod
+    def _select_source(workspace, source_id):
         if source_id == 'workspace':
             return {'id':'workspace','kind':'workspace','enabled':True,**workspace}
         for source in workspace['sources']:
@@ -187,11 +213,12 @@ class AgentWorkspaces:
         fail('SOURCE_NOT_AUTHORIZED','该来源尚未授权或已撤销。',403)
 
     def resolver(self, workspace_id, source_id='workspace', *, write=False):
-        source = self.source(workspace_id,source_id)
+        workspace = self.get(workspace_id)
+        source = self._select_source(workspace, source_id)
         if write and (source_id != 'workspace' or source['policy']['writeMode'] != 'write'):
             fail('WORKSPACE_WRITE_DENIED','此工作区当前为只读；请在设置中修改授权。',403)
         root = Path(source['path'])
-        if not self.get(workspace_id).get('internalEvaluation') and (
+        if not workspace.get('internalEvaluation') and (
                 root.is_relative_to(self.store.directory) or self.store.directory.is_relative_to(root)):
             fail('WORKSPACE_ROOT_INVALID','工作材料与 Agent 状态目录需要分别存放。',403)
         if root_identity(root) != source['rootIdentity']:
