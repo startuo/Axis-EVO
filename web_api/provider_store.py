@@ -551,6 +551,15 @@ class ProviderStore:
             connection.execute("BEGIN IMMEDIATE")
             previous = self._load(connection, profile_id)
             self._require_available(previous)
+            # Compare under the same write lock that appends the revision. Older
+            # clients omit the precondition. It is never part of the stored hash.
+            if type(body) is dict and "expectedRevision" in body:
+                body = dict(body)
+                expected = body.pop("expectedRevision")
+                if type(expected) is not int or not 1 <= expected <= MAX_PROFILE_REVISIONS:
+                    raise ApiError("INVALID_PROVIDER_PROFILE", "Invalid provider revision.")
+                if expected != previous["revision"]:
+                    raise ApiError("PROVIDER_REVISION_CHANGED", "此模型配置已更新。请重新打开配置后再保存。", 409)
             revision = previous["revision"] + 1
             if revision > MAX_PROFILE_REVISIONS:
                 raise ApiError("PROVIDER_LIMIT", "The provider revision limit has been reached.", 409)

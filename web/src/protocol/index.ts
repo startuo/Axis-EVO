@@ -426,7 +426,20 @@ export const requestParams = {
   'workspace.setVerifier': z.object({ workspaceId: id, mode: verifierMode }),
   'workspace.remove': z.object({ workspaceId: id }),
   'profile.list': z.object({}),
-  'profile.save': z.object({ id: id.optional(), name: z.string().min(1).max(80), endpoint: z.string().url(), modelId: z.string().min(1).max(120), credentialEnv: z.string().min(1).max(120).optional(), apiKey: z.string().min(1).max(512).optional(), reasoningEffort: reasoningEffort.optional(), promptCache: promptCacheStrategy.optional(), timeoutSeconds: z.number().int().min(5).max(600).optional() }),
+  'profile.save': z.union([
+    profile.pick({
+      name: true, endpoint: true, modelId: true, protocol: true, revision: true,
+      credentialRef: true, reasoningEffort: true, promptCache: true, proxy: true,
+    }).extend({
+      id: id.optional(),
+      credentialEnv: profile.shape.credentialEnv.optional(),
+      apiKey: z.string().min(1).max(512).optional(),
+      timeoutSeconds: profile.shape.timeoutSeconds.removeDefault().optional(),
+      contextWindow: profile.shape.contextWindow.nullable(),
+      maxOutputTokens: profile.shape.maxOutputTokens.nullable(),
+    }),
+    z.object({ id, reasoningEffort }).strict(),
+  ]),
   'provider.listModels': z.object({ endpoint: z.string().url(), apiKey: z.string().min(1).max(512).optional(), credentialEnv: z.string().min(1).max(120).optional() }),
   'profile.delete': z.object({ profileId: id }),
   'profile.test': z.object({ profileId: id }),

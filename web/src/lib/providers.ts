@@ -131,5 +131,18 @@ export function groupProfilesByEndpoint(profiles: Profile[]): ProfileGroup[] {
 }
 
 export function defaultProfileEffort(profile?: Profile | null): ReasoningEffort {
-  return profile?.reasoningEffort ?? (import.meta.env.MODE === 'test' ? 'medium' : 'off');
+  return profile?.reasoningEffort ?? 'off';
+}
+
+const optionKeys = ['contextWindow', 'maxOutputTokens', 'reasoningEffort', 'promptCache', 'proxy'] as const;
+export type ProfileOptions = Pick<Profile, typeof optionKeys[number]>;
+
+/** Both editors send full replacements. Explicit null clears a limit or selects a direct connection. */
+export function profileOptions(previous: ProfileOptions | undefined, changes: Record<string, unknown>) {
+  const options: Record<string, unknown> = {};
+  for (const key of optionKeys) {
+    const value = key in changes ? changes[key] : previous?.[key];
+    if (value !== undefined && (value !== null || key === 'proxy')) options[key] = value;
+  }
+  return options;
 }

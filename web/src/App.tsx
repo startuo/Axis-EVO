@@ -338,8 +338,6 @@ function Shell() {
           route={route}
           workspaceName={contextWorkspace?.name ?? null}
           mode={threadSession?.mode ?? state.settings.defaultMode}
-          profiles={profiles}
-          settings={state.settings}
           reviewOpen={reviewOpen}
           reviewAvailable={hasWorkSelection}
           onToggleReview={toggleReview}

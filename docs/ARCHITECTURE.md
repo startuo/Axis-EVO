@@ -38,7 +38,7 @@ flowchart TD
 | 协作交付与不确定结果 | `CollaborationService` 写入协作存储 | `UNKNOWN` 表示目前无法确认副作用。恢复以持久事实和显式证据为准。 |
 | Workspace 信息、来源授权与记忆偏好 | `AgentWorkspaces` 将设置、附加来源及撤销写入 Agent 账本。记忆存储写入自己的偏好记录 | 工作区列表和单项详情使用同一投影。材料解析读取当前授权并核对文件系统身份。撤销状态由该工作区各可见来源的最新撤销记录判定。历史 `evolutionMode` 的兼容读取见 ADR 001。 |
 | Agent Workspace 演化模式与审批版本 | `AgentEvolution` 写入 `evolution_policy`，`agent_evolution_policy.read_policy` 处理读取 | 专用端点与 Workspace 兼容字段使用同一策略写入者。无策略记录的普通 Workspace 默认为 `OBSERVE`，内部评估 Workspace 默认为 `OFF`。 |
-| Provider 配置与激活指针 | `ProviderStore` 写入 `runtime.sqlite3` | 配置是不可变版本，历史快照保持原有摘要。 |
+| Provider 配置与激活指针 | `ProviderStore` 写入 `runtime.sqlite3` | 配置是不可变版本，历史快照保持原有摘要。编辑器提交 `expectedRevision`，与追加版本共用写事务。冲突后重新读取，禁止自动重放。 |
 | Provider 密钥与凭据引用 | `BackendCredentials` 写入 OS 保险库和非密钥索引 | 创建和编辑先通过配置及数据库写入约束，再保存密钥。子进程仅接收所选凭据的能力。 |
 | Runtime 和 retained 会话 | `runtime_service.py` 与 `conversation_store.py` 按各自契约写入 | Runtime 详情在同一 Web SQLite 快照内读取线程、监督记录与读策略回执。Core 事实和进程观测随后按各自契约读取。 |
 | retained Reply | `conversation_replies.ReplyService` 与同模块的终态提交函数 | 子进程返回候选结果，父进程提交终态与回执。 |

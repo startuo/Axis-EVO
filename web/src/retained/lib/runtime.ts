@@ -5,6 +5,7 @@ import {validateBrowserData} from './browserData';
 import {validateWorkspaceData} from './workspaceData';
 import {validateAgentData} from './agent';
 import type { RunView, SkillRef } from "./types";
+import { profileOptions, type ProfileOptions } from '../../lib/providers';
 
 export type { SkillRef } from './types';
 export type ReadPolicyIdentity = { policySha256:string; authorityId:number };
@@ -21,7 +22,7 @@ export type RuntimeCapabilities = {
   maximumPromptCodepoints?: number;
   promptLengthUnit?: string;
 };
-export type RuntimeProfile = {
+export type RuntimeProfile = ProfileOptions & {
   id: string;
   revision: number;
   configSha256: string;
@@ -156,6 +157,7 @@ const errorMessages: Record<string, string> = {
   APPROVAL_MISMATCH: "批准摘要与已存计划不一致，执行被拒绝。",
   INVALID_APPROVAL: "计划批准未通过核验，没有启动执行。",
   PROFILE_CHANGED: "模型配置版本已改变，请重新选择精确版本。",
+  PROVIDER_REVISION_CHANGED: "此模型配置已更新。请刷新页面，核对最新版本后重新编辑。",
   CREDENTIAL_UNAVAILABLE: "未配置 API Key，请打开模型设置完成连接。",
   CREDENTIAL_STORE_UNAVAILABLE: '安全凭据存储不可用。请确认当前 Windows 用户可使用凭据管理器，并已安装 Web 依赖。',
   CREDENTIAL_REPLACEMENT_REJECTED: '此服务已保存不同的 API Key，本次没有替换。请使用现有配置。',
@@ -330,7 +332,16 @@ export const runtimeApi = {
   profiles: (signal?: AbortSignal) => runtimeRequest<RuntimeProfiles>("/providers", { signal }),
   enrollCredential:(presetId:string,apiKey:string,token:string)=>runtimeRequest<{presetId:'deepseek';configured:true;storage:'WINDOWS_CREDENTIAL_MANAGER'}>('/credentials/enroll',{body:{presetId,apiKey},csrfToken:token}),
   profileHistory: (id: string, signal?: AbortSignal) => runtimeRequest<ProviderHistory>(`/providers/${encoded(id)}/history`, { signal }),
-  saveProfile: (input: ProfileInput, token: string, id?: string) => runtimeRequest<RuntimeProfile>(id ? `/providers/${encoded(id)}/revisions` : "/providers", { body: input, csrfToken: token }),
+  saveProfile: (input: ProfileInput, token: string, previous?: RuntimeProfile | null) => {
+    if (!previous) return runtimeRequest<RuntimeProfile>('/providers', { body: input, csrfToken: token });
+    // The retained form has no controls for the modern editor's optional fields.
+    // Never carry a proxy across an endpoint or protocol change.
+    const sameTarget = previous.endpoint === input.endpoint && previous.protocol === input.protocol;
+    return runtimeRequest<RuntimeProfile>(`/providers/${encoded(previous.id)}/revisions`, {
+      body: { ...profileOptions(sameTarget ? previous : undefined, input), ...input, expectedRevision: previous.revision },
+      csrfToken: token,
+    });
+  },
   activateProfile: (id: string, token: string) => runtimeRequest<RuntimeProfile>(`/providers/${encoded(id)}/activate`, { body: {}, csrfToken: token }),
   testProfile: async (profile: RuntimeProfile, token: string) => verifyProfileResult(profile, await runtimeRequest<ProviderTestResult>(`/providers/${encoded(profile.id)}/revisions/${profile.revision}/test`, { body: {}, csrfToken: token, timeoutMs: Math.min(305000, (profile.timeout + 5) * 1000) })),
   discoverModels: async (profile: RuntimeProfile, token: string) => verifyProfileResult(profile, await runtimeRequest<ModelDiscovery>(`/providers/${encoded(profile.id)}/revisions/${profile.revision}/models`, { body: {}, csrfToken: token, timeoutMs: Math.min(305000, (profile.timeout + 5) * 1000) })),

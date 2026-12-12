@@ -26,10 +26,7 @@ export function useModelEffort(profiles: Profile[], profileId: string | null) {
     queue.current = queue.current.then(async () => {
       if (generation !== selection.current) return;
       try {
-        await request('profile.save', import.meta.env.MODE === 'test' ? {
-          id: profile.id, name: profile.name, endpoint: profile.endpoint, modelId: profile.modelId,
-          credentialEnv: profile.credentialEnv, timeoutSeconds: profile.timeoutSeconds, reasoningEffort: next,
-        } : { id: profile.id, reasoningEffort: next });
+        await request('profile.save', { id: profile.id, reasoningEffort: next });
       } catch (error) {
         if (generation === selection.current) {
           setLocal(null);

@@ -15,6 +15,7 @@ export function RuntimeProviderConnect({data,token,reload,reportError,onChat}:{
   const enrollment=data.credentialEnrollment;
   const preset=enrollment?.presets[0];
   const [key,setKey]=useState('');
+  const [credentialSaved,setCredentialSaved]=useState(false);
   const [model,setModel]=useState(preset?.models[0]??'');
   const [profile,setProfile]=useState<RuntimeProfile|null>(null);
   const [result,setResult]=useState<ProviderTestResult|null>(null);
@@ -25,13 +26,16 @@ export function RuntimeProviderConnect({data,token,reload,reportError,onChat}:{
   const connected=result?.testStatus==='CONNECTED'&&profile?.modelId===model;
   async function connect(){
     if(pending.current||!preset||!model||!configured&&!key)return;
-    pending.current=true;setBusy(true);setResult(null);
+    pending.current=true;setBusy(true);setResult(null);setCredentialSaved(false);
     const submitted=key;setKey('');
     try{
-      if(submitted){await runtimeApi.enrollCredential(preset.id,submitted,token);if(mounted.current)reload();}
+      if(submitted){
+        await runtimeApi.enrollCredential(preset.id,submitted,token);
+        if(mounted.current){setCredentialSaved(true);reload();}
+      }
       const input={name:preset.name,protocol:preset.protocol,endpoint:preset.endpoint,modelId:model,
         credentialRef:preset.credentialRef,timeout:30};
-      const saved=profile?.modelId===model?profile:await runtimeApi.saveProfile(input,token,profile?.id);
+      const saved=profile?.modelId===model?profile:await runtimeApi.saveProfile(input,token,profile);
       if(mounted.current)setProfile(saved);
       const tested=await runtimeApi.testProfile(saved,token);
       if(mounted.current){setResult(tested);reload();}
@@ -53,8 +57,9 @@ export function RuntimeProviderConnect({data,token,reload,reportError,onChat}:{
     <label>服务<select aria-label="模型服务" value={preset.id} disabled><option value={preset.id}>{preset.name}</option></select></label>
     <form onSubmit={event=>{event.preventDefault();void connect();}}>
       <label>API Key<input aria-label="API Key" type="password" autoComplete="off" spellCheck={false} value={key} maxLength={4096} disabled={busy||!enrollment.available}
-        placeholder={configured?'已安全保存，无需再次输入':'输入此服务的 API Key'} onChange={event=>{setKey(event.target.value);setResult(null);}}/></label>
-      <p className="caption">仅保存到当前 Windows 用户的凭据管理器，界面无法读回密钥。</p>
+        placeholder={configured?'已安全保存，无需再次输入':'输入此服务的 API Key'} onChange={event=>{setKey(event.target.value);setResult(null);setCredentialSaved(false);}}/></label>
+      <p className="caption">提交后先保存到当前 Windows 用户的凭据管理器，再保存模型配置并测试连接。界面无法读回密钥。</p>
+      {credentialSaved&&<p role="status">密钥已保存。配置或连接测试失败时，已保存的密钥仍然生效。</p>}
       {!enrollment.available&&<p role="status">安全凭据存储不可用。已有后端凭据可继续使用；新录入需要 Windows 凭据管理器及 Web 依赖。</p>}
       <button type="submit" className="button primary" disabled={busy||!configured&&(!key.trim()||!enrollment.available)}>{busy?'正在连接…':'测试连接'}</button>
     </form>

@@ -8,6 +8,7 @@ import {
   type RecordValue,
 } from './httpAxisProjection';
 import { appearanceToSettingsPatch, applyAppearanceSettings, getAppearanceSnapshot } from './appearance';
+import { profileOptions } from './providers';
 
 export type AxisStatus = 'connecting' | 'open' | 'closed';
 
@@ -415,12 +416,20 @@ export class HttpAxisClient implements AxisClient {
       fail('CREDENTIAL_POLICY', '请通过支持的系统凭据登记或选择已配好的凭据引用。');
     }
     const id = text(params.id);
-    const previous = id ? profileFrom(await this.get(`${PROVIDERS}/${enc(id)}`)) : undefined;
+    const readCurrent = async () => {
+      const value = profileFrom(await this.get(`${PROVIDERS}/${enc(id)}`));
+      if (value.id !== id || !value.revision) fail('INVALID_DATA', '无法确认模型配置版本。');
+      return value;
+    };
+    const previous = id ? await readCurrent() : undefined;
     if (previous && params.revision != null && params.revision !== previous.revision) {
+      this.updateProfile(previous);
       fail('PROVIDER_REVISION_CHANGED', '此模型配置已更新。请重新打开配置后再保存。');
     }
     const credentialRef = params.credentialRef ?? params.credentialEnv ?? previous?.credentialRef;
     const body: RecordValue = {
+      ...(previous ? { expectedRevision: previous.revision } : {}),
+      ...profileOptions(previous, params),
       name: params.name ?? previous?.name, endpoint: params.endpoint ?? previous?.endpoint,
       modelId: params.modelId ?? previous?.modelId,
       ...(credentialRef ? { credentialRef } : {}),
@@ -430,11 +439,20 @@ export class HttpAxisClient implements AxisClient {
       protocol: params.protocol ?? previous?.protocol ?? 'openai-compatible',
       timeout: params.timeoutSeconds ?? params.timeout ?? previous?.timeoutSeconds ?? 120,
     };
-    for (const key of ['contextWindow', 'maxOutputTokens', 'reasoningEffort', 'promptCache', 'proxy'] as const) {
-      const value = key in params ? params[key] : previous?.[key];
-      if (value !== undefined && (value !== null || key === 'proxy')) body[key] = value;
+    if (!previous) return this.updateProfile(profileFrom(await this.post(PROVIDERS, body)));
+    try {
+      return this.updateProfile(profileFrom(await this.post(`${PROVIDERS}/${enc(id)}/revisions`, body)));
+    } catch (error) {
+      if (!(error instanceof AxisHttpError) || error.code !== 'PROVIDER_REVISION_CHANGED') throw error;
+      // Refresh the picker, keep the form intact and never replay the rejected write.
+      try {
+        this.updateProfile(await readCurrent());
+      } catch (refreshError) {
+        error.cause = refreshError;
+        error.message = '此模型配置已更新，未能读取最新版本。请刷新页面后重新编辑。';
+      }
+      throw error;
     }
-    return this.updateProfile(profileFrom(await this.post(id ? `${PROVIDERS}/${enc(id)}/revisions` : PROVIDERS, body)));
   }
 
   private async preferredProfile(id: string): Promise<Profile> {
