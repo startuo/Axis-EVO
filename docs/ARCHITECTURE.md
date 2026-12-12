@@ -43,7 +43,7 @@ flowchart TD
 | Runtime 和 retained 会话 | `runtime_service.py` 与 `conversation_store.py` 按各自契约写入 | Runtime 详情在同一 Web SQLite 快照内读取线程、监督记录与读策略回执。Core 事实和进程观测随后按各自契约读取。 |
 | retained Reply | `conversation_replies.ReplyService` 与同模块的终态提交函数 | 子进程返回候选结果，父进程提交终态与回执。 |
 | Edge 连接、绑定与浏览器回执 | `EdgeBridge` 拥有进程内连接和绑定，`BrowserStore` 负责持久化意图与回执 | UI 根据浏览器客户端契约展示授权与回执。 |
-| 本机展示偏好 | Web 的偏好模块与本机存储 | 主题和展示设置由 `appearance.ts`、`themePreference.ts` 和主题样式消费。 |
+| 本机展示偏好 | `web/src/lib/appearance.ts` 管理活动偏好。Electron 主进程独占 `electron-window.json` 的跨端口持久化 | `settings.get` 和 `settings.set` 读写同一份偏好。浏览器使用 `axis.appearance.v1`，桌面每次导航先从宿主恢复，`axis.theme.v1` 仅投影生效的明暗值并兼容旧记录。 |
 | 产品发布标识 | `web_api/release-meta.json`，由 Python `release_meta.py` 和 Electron 构建读取 | Windows 打包同时投影应用版本及 PE 元组，以 ASAR 摘要绑定下游封装。安装器与更新 Feed 的宿主契约见 ADR 002。 |
 | 桌面更新 | `web_api/update_feed.py` 定义清单、格式及容量，两个构建器与客户端下载共用。`DesktopUpdater` 独占本进程的候选版本、下载结果与待重启状态 | `examples.windows_preview` 根据启动参数选择 Feed 和交接能力。Web 只展示后端返回的状态。NSIS 保留安装交接，Electron 仅提供独立 SFX 下载校验。 |
 | Electron SFX 安装文件 | `InstallOwnership` 将安装根、相对路径与文件摘要写入 `Uninstall.exe` | 升级和卸载凭清单及摘要清理程序文件。安装载荷拥有同名程序路径，`Preview` 属于本地运行时。Windows 路径核验由两类安装器共享。 |
@@ -51,6 +51,8 @@ flowchart TD
 灵活 Provider 支持任意合规的 HTTP 或 HTTPS Base URL，支持选中凭据、回环无密钥和保存前模型目录发现。直连、系统 HTTP 代理和自定义 HTTP 代理使用现有传输。要求通过 TLS 连接代理的配置可读取和编辑，实际发起请求前返回 `endpoint_policy`。
 
 ## 可执行验证
+
+宿主可以从 Web 源码直接引入 `web/src/protocol/appearance.ts` 和 `web/src/protocol/desktop.ts`。前者定义偏好、旧格式转换和按源缓存，后者约定预加载桥。两者只能相互引用且不能构成环路。桌面壳不引入 React 页面或客户端，Web 通过桥调用宿主。
 
 ```powershell
 python tools/check_architecture.py

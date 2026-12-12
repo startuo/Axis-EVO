@@ -67,6 +67,7 @@ const name = file => relative(root, file).replaceAll('\\', '/');
 const local = new Map(files.map(({ file }) => [key(file), name(file)]));
 const graph = new Map(files.map(({ file }) => [name(file), new Set()]));
 const nodeBuiltins = new Set(builtinModules);
+const hostContracts = new Set(['web/src/protocol/appearance.ts', 'web/src/protocol/desktop.ts']);
 const violations = [];
 
 for (const { file, options } of files) {
@@ -81,12 +82,17 @@ for (const { file, options } of files) {
       const destination = resolved && resolve(resolved.resolvedFileName);
       const desktopPackage = specifier.text === '@axis/desktop' || specifier.text.startsWith('@axis/desktop/');
       const desktopSource = destination && key(name(destination)).startsWith('apps/desktop/');
+      const target = destination && local.get(key(destination));
+      const webSource = destination && key(name(destination)).startsWith('web/');
       if (renderer && (namespace === 'electron' || specifier.text.startsWith('node:')
           || nodeBuiltins.has(namespace) || desktopPackage || desktopSource)) {
         const { line } = source.getLineAndCharacterOfPosition(specifier.getStart(source));
         violations.push(`${sourceName}:${line + 1}: renderer import of ${specifier.text}`);
       }
-      const target = destination && local.get(key(destination));
+      if (((!renderer && webSource) || hostContracts.has(sourceName)) && !hostContracts.has(target)) {
+        const { line } = source.getLineAndCharacterOfPosition(specifier.getStart(source));
+        violations.push(`${sourceName}:${line + 1}: outside desktop contracts: ${specifier.text}`);
+      }
       if (target) graph.get(sourceName).add(target);
     }
     ts.forEachChild(node, visit);

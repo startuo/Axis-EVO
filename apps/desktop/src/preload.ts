@@ -1,49 +1,9 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
+import type { AxisDesktopBridge } from '../../../web/src/protocol/desktop';
+import { cacheAppearance } from '../../../web/src/protocol/appearance';
+
 declare const __AXIS_VERSION__: string;
-
-export interface ThemeSyncPayload {
-  theme: 'dark' | 'light';
-  themeMode: string;
-  uiStyle: string;
-  prismPalette?: string;
-  prismAccent?: string;
-  motionTier?: string;
-  bg?: string;
-  fg?: string;
-}
-
-export interface AxisDesktopBridge {
-  readonly isElectron: true;
-  readonly frameless: true;
-  readonly platform: NodeJS.Platform;
-  readonly version: string;
-  notifyTheme(payload: ThemeSyncPayload): void;
-  notifyFrameReady(): void;
-  pickDirectory(): Promise<string | null>;
-  openExternal(url: string): Promise<void>;
-  onLockThesis(listener: () => void): () => void;
-}
-
-function readArg(prefix: string): string {
-  const hit = process.argv.find((arg) => arg.startsWith(prefix));
-  return hit ? hit.slice(prefix.length) : '';
-}
-
-function hydrateInitialAppearance(): void {
-  const encoded = readArg('--axis-initial-appearance=');
-  if (!encoded) return;
-  try {
-    const decoded = Buffer.from(encoded, 'base64').toString('utf-8');
-    if (!window.localStorage.getItem('axis.appearance.v1')) {
-      window.localStorage.setItem('axis.appearance.v1', decoded);
-    }
-  } catch {
-    // 非 http 源或 storage 不可用时静默跳过
-  }
-}
-
-hydrateInitialAppearance();
 
 function markDesktopFrame(): void {
   const root = document.documentElement;
@@ -62,11 +22,12 @@ const bridge: AxisDesktopBridge = {
   frameless: true,
   platform: process.platform,
   version: __AXIS_VERSION__,
-  notifyTheme(payload: ThemeSyncPayload) {
+  initialAppearance: ipcRenderer.sendSync('axis:theme:initial'),
+  notifyTheme(payload) {
     ipcRenderer.send('axis:theme:sync', payload);
   },
-  notifyFrameReady() {
-    ipcRenderer.send('axis:frame:ready');
+  notifyFrameReady(colors) {
+    ipcRenderer.send('axis:frame:ready', colors);
   },
   pickDirectory: () => ipcRenderer.invoke('axis:dialog:pick-directory'),
   openExternal: (url: string) => ipcRenderer.invoke('axis:shell:open-external', url),
@@ -79,4 +40,6 @@ const bridge: AxisDesktopBridge = {
   },
 };
 
+// Older Web builds read only the origin cache in their first script.
+if (bridge.initialAppearance) cacheAppearance(window, bridge.initialAppearance);
 contextBridge.exposeInMainWorld('axisDesktop', bridge);

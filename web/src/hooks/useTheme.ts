@@ -33,7 +33,7 @@ export function useAppearance(settings: Settings | null = null, sync = syncSetti
   const toggle = useCallback(() => persist(toggleResolvedTheme()), [persist]);
   const reset = useCallback(() => persist(resetAppearancePreference()), [persist]);
 
-  return { ...snapshot, theme: snapshot.resolvedTheme, update, choosePalette, toggle, reset };
+  return { ...snapshot, snapshot, theme: snapshot.resolvedTheme, update, choosePalette, toggle, reset };
 }
 
 export function useTheme(settings: Settings | null): { theme: Theme; toggle: () => void } {

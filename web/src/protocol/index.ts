@@ -4,6 +4,7 @@
  * parallel shapes; extend this package through the lead architect.
  */
 import { z } from 'zod';
+import { choices } from './appearance';
 
 export const PROTOCOL_VERSION = 1;
 
@@ -305,15 +306,15 @@ export const mcpServer = z.object({
 });
 export type McpServer = z.infer<typeof mcpServer>;
 
-const uiStyle = z.enum(['default', 'obsidian-prism']);
-const themeMode = z.enum(['dark', 'light', 'system']);
-const prismDarkPalette = z.enum(['obsidian', 'warm']);
-const prismLightPalette = z.enum(['crystal', 'alabaster']);
-const prismAccent = z.enum(['default', 'cobalt', 'iris', 'amber', 'mono']);
-const motionTier = z.enum(['standard', 'focus']);
+const uiStyle = z.enum(choices.uiStyle);
+const themeMode = z.enum(choices.themeMode);
+const prismDarkPalette = z.enum(choices.prismDarkPalette);
+const prismLightPalette = z.enum(choices.prismLightPalette);
+const prismAccent = z.enum(choices.prismAccent);
+const motionTier = z.enum(choices.motionTier);
 export type UiStyle = z.infer<typeof uiStyle>;
 export type ThemeMode = z.infer<typeof themeMode>;
-export type PrismPalette = z.infer<typeof prismDarkPalette> | z.infer<typeof prismLightPalette>;
+export type { PrismPalette } from './appearance';
 export type PrismAccent = z.infer<typeof prismAccent>;
 export type MotionTier = z.infer<typeof motionTier>;
 

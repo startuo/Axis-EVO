@@ -5,7 +5,6 @@ import './styles/tokens.css';
 import './styles/tailwind.css';
 import App from './App';
 import { applyAppearanceToDocument, getAppearanceSnapshot } from './lib/appearance';
-import { saveTheme } from './lib/themePreference';
 
 const RuntimeEntry = lazy(() => import('./retained/RuntimeEntry'));
 const ResearchArchive = lazy(() => import('./retained/components/agent/ResearchArchive')
@@ -40,9 +39,7 @@ function RootRoutes() {
   return <App />;
 }
 
-const startupAppearance = getAppearanceSnapshot();
-applyAppearanceToDocument(startupAppearance);
-saveTheme(startupAppearance.resolvedTheme);
+applyAppearanceToDocument(getAppearanceSnapshot());
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

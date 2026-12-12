@@ -3,25 +3,19 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray } from 'electron';
+import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray, type IpcMainEvent } from 'electron';
+import {
+  DEFAULT_APPEARANCE, resolveActivePrismPalette, sanitizeAppearance,
+  type AppearancePreference, type PrismPalette, type ResolvedTheme,
+} from '../../../web/src/protocol/appearance';
+import type { FrameColors, ThemeSyncPayload } from '../../../web/src/protocol/desktop';
 
 declare const __AXIS_VERSION__: string;
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = dirname(__filename);
 
-interface ThemeSyncPayload {
-  theme: 'dark' | 'light';
-  themeMode: string;
-  uiStyle: string;
-  prismPalette?: string;
-  prismAccent?: string;
-  motionTier?: string;
-  bg?: string;
-  fg?: string;
-}
-
-interface PersistedWindowState {
+interface PersistedWindowState extends AppearancePreference {
   x?: number;
   y?: number;
   width: number;
@@ -29,12 +23,8 @@ interface PersistedWindowState {
   maximized: boolean;
   minimizeToTray: boolean;
   closeToTray: boolean;
-  theme: 'dark' | 'light';
-  themeMode: string;
-  uiStyle: string;
-  prismPalette?: string;
-  prismAccent?: string;
-  motionTier?: string;
+  theme: ResolvedTheme;
+  prismPalette: PrismPalette;
 }
 
 const DEFAULT_STATE: PersistedWindowState = {
@@ -43,9 +33,9 @@ const DEFAULT_STATE: PersistedWindowState = {
   maximized: false,
   minimizeToTray: false,
   closeToTray: false,
+  ...DEFAULT_APPEARANCE,
   theme: 'dark',
-  themeMode: 'dark',
-  uiStyle: 'default',
+  prismPalette: DEFAULT_APPEARANCE.prismDarkPalette,
 };
 
 const READY_RE = /^AXIS_READY (http:\/\/127\.0\.0\.1:([0-9]{1,5})\/#\/agent)$/;
@@ -116,6 +106,14 @@ function resolveIconPath(repoRoot: string): string {
   return candidates.find((p) => existsSync(p)) ?? candidates[0];
 }
 
+function windowAppearance(value: Partial<PersistedWindowState>, previous?: AppearancePreference) {
+  const preference = sanitizeAppearance(value, previous);
+  const theme: ResolvedTheme = preference.themeMode === 'system'
+    ? value.theme === 'light' ? 'light' : 'dark'
+    : preference.themeMode;
+  return { ...preference, theme, prismPalette: resolveActivePrismPalette(preference, theme) };
+}
+
 function loadWindowState(filePath: string): PersistedWindowState {
   try {
     if (!existsSync(filePath)) return { ...DEFAULT_STATE };
@@ -124,9 +122,9 @@ function loadWindowState(filePath: string): PersistedWindowState {
     return {
       ...DEFAULT_STATE,
       ...parsed,
+      ...windowAppearance(parsed),
       width: typeof parsed.width === 'number' && parsed.width >= 900 ? parsed.width : DEFAULT_STATE.width,
       height: typeof parsed.height === 'number' && parsed.height >= 600 ? parsed.height : DEFAULT_STATE.height,
-      theme: parsed.theme === 'dark' ? 'dark' : 'light',
     };
   } catch {
     return { ...DEFAULT_STATE };
@@ -579,21 +577,6 @@ async function bootstrap(): Promise<void> {
   const smokeHash = process.env.AXIS_SMOKE_HASH;
   const targetUrl = smokeHash ? `${parsedUrl.origin}/${smokeHash.startsWith('#') ? smokeHash : '#' + smokeHash}` : workbenchUrl;
 
-  // 预先序列化上次外观偏好，由 preload 在前端模块初始化前写入 localStorage（零首帧闪烁）
-  const savedAppearance = JSON.stringify({
-    themeMode: windowState.themeMode || windowState.theme,
-    uiStyle: windowState.uiStyle || 'default',
-    ...(windowState.prismPalette && (windowState.prismPalette === 'obsidian' || windowState.prismPalette === 'warm')
-      ? { prismDarkPalette: windowState.prismPalette }
-      : {}),
-    ...(windowState.prismPalette && (windowState.prismPalette === 'crystal' || windowState.prismPalette === 'alabaster')
-      ? { prismLightPalette: windowState.prismPalette }
-      : {}),
-    ...(windowState.prismAccent ? { prismAccent: windowState.prismAccent } : {}),
-    ...(windowState.motionTier ? { motionTier: windowState.motionTier } : {}),
-  });
-  const savedAppearanceB64 = Buffer.from(savedAppearance, 'utf-8').toString('base64');
-
   const initialPalette = paletteFor(windowState);
   const safeBounds = sanitizeWindowBounds(windowState);
   const win = new BrowserWindow({
@@ -622,7 +605,6 @@ async function bootstrap(): Promise<void> {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      additionalArguments: [`--axis-initial-appearance=${savedAppearanceB64}`],
     },
   });
   mainWindow = win;
@@ -701,22 +683,30 @@ async function bootstrap(): Promise<void> {
   }
 }
 
+function isWorkbenchFrame(event: IpcMainEvent): boolean {
+  if (!mainWindow || mainWindow.isDestroyed()) return false;
+  const frame = event.senderFrame;
+  return !!frame && event.sender === mainWindow.webContents && frame === event.sender.mainFrame && isAllowedLocalUrl(frame.url);
+}
+
 function registerIpc(): void {
-  ipcMain.on('axis:theme:sync', (_event, payload: ThemeSyncPayload) => {
-    if (!payload || (payload.theme !== 'dark' && payload.theme !== 'light')) return;
-    windowState.theme = payload.theme;
-    if (typeof payload.themeMode === 'string') windowState.themeMode = payload.themeMode;
-    if (typeof payload.uiStyle === 'string') windowState.uiStyle = payload.uiStyle;
-    if (typeof payload.prismPalette === 'string') windowState.prismPalette = payload.prismPalette;
-    if (typeof payload.prismAccent === 'string') windowState.prismAccent = payload.prismAccent;
-    if (typeof payload.motionTier === 'string') windowState.motionTier = payload.motionTier;
-    saveWindowState();
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      applyWindowTheme(mainWindow, payload);
-    }
+  // A runtime restart navigates the same window to a new origin. Preload needs the
+  // current in-memory preferences before the first synchronous head script runs.
+  ipcMain.on('axis:theme:initial', event => {
+    event.returnValue = isWorkbenchFrame(event) ? sanitizeAppearance(windowState) : undefined;
   });
 
-  ipcMain.on('axis:frame:ready', () => {
+  ipcMain.on('axis:theme:sync', (event, payload: ThemeSyncPayload) => {
+    if (!isWorkbenchFrame(event) || !payload || (payload.theme !== 'dark' && payload.theme !== 'light')) return;
+    // Older renderers send only the visible palette and omit widget settings.
+    Object.assign(windowState, windowAppearance(payload, windowState));
+    saveWindowState();
+    if (mainWindow) applyWindowTheme(mainWindow, { ...windowState, bg: payload.bg, fg: payload.fg });
+  });
+
+  ipcMain.on('axis:frame:ready', (event, colors?: FrameColors) => {
+    if (!isWorkbenchFrame(event)) return;
+    if (mainWindow && colors) applyWindowTheme(mainWindow, { ...windowState, bg: colors.bg, fg: colors.fg });
     revealMainWindow();
   });
 

@@ -1,5 +1,5 @@
 import {
-  PROTOCOL_VERSION, appearanceSettings, bootstrapState, conversationSummary, settings,
+  PROTOCOL_VERSION, appearanceSettings, bootstrapState, conversationSummary, id, settings,
   type BootstrapState, type Profile, type RequestMethod, type ServerEvent,
   type Session, type Settings, type Workspace,
 } from '@axis/protocol';
@@ -7,7 +7,7 @@ import {
   ConversationProjection, array, number, object, profileFrom, sessionState, skillFrom, text, workspaceFrom,
   type RecordValue,
 } from './httpAxisProjection';
-import { readTheme, saveTheme } from './themePreference';
+import { appearanceToSettingsPatch, applyAppearanceSettings, getAppearanceSnapshot } from './appearance';
 
 export type AxisStatus = 'connecting' | 'open' | 'closed';
 
@@ -70,7 +70,11 @@ export class HttpAxisClient implements AxisClient {
   private probing = false;
   private connected = false;
   private flexibleProviders = false;
-  private localSettings = settings.parse({});
+  private runtimeSettings: Partial<Pick<Settings, 'defaultMode' | 'defaultProfileId' | 'maxToolCalls' | 'maxTurnSeconds'>> = {};
+
+  private get localSettings(): Settings {
+    return settings.parse({ ...this.runtimeSettings, ...appearanceToSettingsPatch(getAppearanceSnapshot()) });
+  }
 
   constructor(private readonly fetcher: typeof fetch = (input, init) => globalThis.fetch(input, init)) {}
 
@@ -120,10 +124,12 @@ export class HttpAxisClient implements AxisClient {
     const workspaces = this.assignWorkspaces(state.workspaces);
     const profiles = this.assignProfiles(providers.profiles);
     this.flexibleProviders = providers.flexibleProviders === true;
-    this.localSettings = settings.parse({ theme: readTheme(),
+    this.runtimeSettings = {
       defaultMode: workspaces[0]?.mode ?? 'workspace-write',
-      ...(providers.activeProfileId ? { defaultProfileId: providers.activeProfileId } : {}),
-      maxToolCalls: number(state.maximumCalls) ?? 96, maxTurnSeconds: 1200 });
+      ...(providers.activeProfileId ? { defaultProfileId: id.parse(providers.activeProfileId) } : {}),
+      maxToolCalls: number(state.maximumCalls) ?? 96,
+      maxTurnSeconds: 1200,
+    };
     const sessions = await this.listSessions();
     return bootstrapState.parse({
       version: text(state.version), protocolVersion: PROTOCOL_VERSION, settings: this.localSettings,
@@ -243,10 +249,10 @@ export class HttpAxisClient implements AxisClient {
         if (Object.keys(patch).some((key) => !Object.hasOwn(appearanceSettings.shape, key))) {
           fail('UNSUPPORTED_SETTING', '请在相应工作区或模型配置中修改实际授权和运行选项。');
         }
-        this.localSettings = settings.parse({ ...this.localSettings, ...appearanceSettings.parse(patch) });
-        saveTheme(this.localSettings.theme);
-        this.emit({ type: 'settings.updated', settings: this.localSettings });
-        return this.localSettings;
+        applyAppearanceSettings(appearanceSettings.parse(patch));
+        const current = this.localSettings;
+        this.emit({ type: 'settings.updated', settings: current });
+        return current;
       }
       case 'session.create':
         return this.createDraft(params);

@@ -4,7 +4,7 @@
   try { legacy = localStorage.getItem('axis.theme.v1'); } catch { /* storage unavailable */ }
   try { saved = JSON.parse(localStorage.getItem('axis.appearance.v1') || 'null'); } catch { /* invalid preference */ }
   const valid = saved && typeof saved === 'object' && !Array.isArray(saved);
-  const preference = valid ? saved : { themeMode: legacy };
+  const preference = window.axisDesktop?.initialAppearance ?? (valid ? saved : { themeMode: legacy });
   const mode = preference.themeMode;
   const light = mode === 'light' || (mode === 'system' && typeof matchMedia === 'function' && matchMedia('(prefers-color-scheme: light)').matches);
   const prism = preference.uiStyle === 'obsidian-prism';
