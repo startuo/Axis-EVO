@@ -1,6 +1,5 @@
 """Build the x64 preview installer with pinned CPython, wheels and NSIS."""
 from argparse import ArgumentParser
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -17,8 +16,8 @@ from zipfile import ZIP_DEFLATED, ZipFile
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0,str(ROOT))
-from web_api.memory.schema import TARGET_SCHEMA_VERSION
-from web_api.release_meta import INSTALLER_NAME, MEMORY_ZIP_NAME, RELEASE, RELEASES
+from web_api.release_meta import INSTALLER_NAME, MEMORY_ZIP_NAME, RELEASE
+from web_api.update_feed import UpdateFeed
 PYTHON = (
     'https://www.python.org/ftp/python/3.13.17/python-3.13.17-embed-amd64.zip',
     '9e35319bffedab8b36ad44d8f377cb4f1733bcec257a0b6d04d94f01486ddb38',
@@ -204,7 +203,7 @@ def main():
     cache.mkdir(parents=True,exist_ok=True)
     target = output / INSTALLER_NAME
     standalone = output / MEMORY_ZIP_NAME
-    if target.exists() or (args.build_memory_standalone and standalone.exists()):
+    if target.exists() or (output / UpdateFeed.SFX.filename).exists() or (args.build_memory_standalone and standalone.exists()):
         parser.error('Choose a new output directory or move the existing installer first')
 
     build_started = perf_counter()
@@ -258,7 +257,10 @@ def main():
         f'[assembly: AssemblyProduct("Axis-Evo {RELEASE["version"]}")]\n'
         '[assembly: AssemblyCompany("Axis-Evo")]\n'
         f'[assembly: AssemblyFileVersion("{version_number}")]\n[assembly: AssemblyVersion("{version_number}")]\n'
-        f'namespace AxisEvo.Desktop {{ internal static class Release {{ internal const string Version = "{RELEASE["version"]}"; }} }}\n',
+        'namespace AxisEvo.Desktop { internal static class Release {\n'
+        f'    internal const string Version = "{RELEASE["version"]}";\n'
+        f'    internal const long MaxInstallerBytes = {UpdateFeed.NSIS.max_bytes}L;\n'
+        '} }\n',
         encoding='utf-8')
     sources = [str(csharp_version),str(HERE / 'AxisMemoryCli.cs')]
     build_desktop(build, stage, cache, csharp_version, icon)
@@ -280,11 +282,7 @@ def main():
                     str(HERE / 'setup.nsi')], check=True)
     checksum = digest(target)
     target.with_suffix('.exe.sha256').write_text(f'{checksum}  {target.name}\n', encoding='ascii')
-    latest = output / 'latest.json'
-    json_file(latest,{'version':RELEASE['version'],'versionTuple':RELEASE['versionTuple'],'channel':RELEASE['channel'],
-        'installerName':target.name,'installerUrl':f'{RELEASES}download/{RELEASE["tag"]}/{target.name}',
-        'sha256':checksum,'sizeBytes':target.stat().st_size,'minMemorySchemaVersion':TARGET_SCHEMA_VERSION,
-        'releaseNotes':RELEASE['releaseNotes'],'publishedAt':datetime.now(timezone.utc).isoformat(timespec='seconds')})
+    latest = UpdateFeed.NSIS.publish(target, checksum)
     release_files = [target,latest]
     if args.build_memory_standalone:
         portable_memory(build,standalone,memory_exe,cache)

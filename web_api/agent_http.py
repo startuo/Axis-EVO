@@ -18,7 +18,7 @@ def read_update(updater):
     if updater is None:
         from .release_meta import RELEASE
         return {'enabled':False,'currentVersion':RELEASE['version'],'available':False,'downloaded':False,
-                'pending':False,'release':None}
+                'pending':False,'release':None,'applySupported':False}
     return updater.status()
 
 
@@ -28,7 +28,7 @@ def mutate_update(service,updater,tail,body):
     if tail not in (['check'],['download'],['apply']) or body != {}:
         raise ApiError('UPDATER_REQUEST_INVALID','更新操作无效。',400)
     action = tail[0]
-    if action != 'apply':
+    if action != 'apply' or not updater.apply_supported:
         return updater.perform(action)
     with service._lock:
         if service._active:

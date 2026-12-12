@@ -341,7 +341,9 @@ function startPythonRuntime(repoRoot: string, stateDir: string): Promise<string>
   return new Promise((resolveUrl, rejectUrl) => {
     mkdirSync(stateDir, { recursive: true });
     const pythonExe = resolvePythonExecutable(repoRoot);
-    const args = ['-u', '-m', 'examples.windows_preview', stateDir, '--installed-version', __AXIS_VERSION__];
+    // Keep Python bytecode out of the installer-owned application tree.
+    const args = ['-B', '-u', '-m', 'examples.windows_preview', stateDir,
+      '--installed-version', __AXIS_VERSION__, '--installer-format', 'sfx'];
     if (process.env.AXIS_FEED_URL) {
       args.push('--feed-url', process.env.AXIS_FEED_URL);
     }

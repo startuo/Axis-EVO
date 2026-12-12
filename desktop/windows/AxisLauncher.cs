@@ -401,7 +401,7 @@ namespace AxisEvo.Desktop
             var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
             try
             {
-                if (file.Length == 0 || file.Length > 128L * 1024 * 1024) throw new IOException("Invalid installer size");
+                if (file.Length == 0 || file.Length > Release.MaxInstallerBytes) throw new IOException("Invalid installer size");
                 using (var sha = SHA256.Create())
                     if (BitConverter.ToString(sha.ComputeHash(file)).Replace("-", "").ToLowerInvariant() != expected)
                         throw new IOException("Installer hash mismatch");

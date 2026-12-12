@@ -1,15 +1,13 @@
-"""Build Axis-Evo Setup.exe (modern branded SFX installer) + portable ZIP + SHA256SUMS.txt."""
+"""Build the branded SFX installer, desktop update feed, portable ZIP and checksums."""
 import hashlib
 import json
 import os
 from pathlib import Path
-import struct
+import shutil
 import subprocess
 import sys
 import tempfile
 from zipfile import ZIP_DEFLATED, ZipFile
-
-TRAILER_MAGIC = b'AXSFX002'
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 DESKTOP_ROOT = SCRIPT_DIR.parent
@@ -19,6 +17,7 @@ OUT_DIR = DESKTOP_ROOT / 'release/installer'
 
 sys.path.insert(0, str(REPO_ROOT))
 from web_api.release_meta import CONTAINER_VERSION, INSTALLER_NAME, RELEASE, RELEASE_META_PATH
+from web_api.update_feed import UpdateFeed, sfx_trailer
 
 VERSION = RELEASE['version']
 PE_VERSION = '.'.join(map(str, RELEASE['versionTuple']))
@@ -26,11 +25,8 @@ PORTABLE_NAME = f'Axis-Evo-{CONTAINER_VERSION}-win-x64-portable.zip'
 
 
 def sha256_file(path: Path) -> str:
-    h = hashlib.sha256()
     with path.open('rb') as stream:
-        for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-            h.update(chunk)
-    return h.hexdigest()
+        return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
 def build_zip(src_dir: Path, dst_zip: Path, *, root_prefix: str = '') -> None:
@@ -106,11 +102,13 @@ def main() -> None:
         raise RuntimeError('The unpacked app failed release verification. Run pack:win again.')
 
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    setup_path = OUT_DIR / INSTALLER_NAME
-    portable_path = OUT_DIR / PORTABLE_NAME
-
-    with tempfile.TemporaryDirectory(prefix='axis-setup-build-') as tmp:
+    if (OUT_DIR / UpdateFeed.NSIS.filename).exists():
+        raise RuntimeError('Cannot replace an NSIS release with the same installer name. Use a separate output directory.')
+    # Keep the previous feed usable until both installers and their checksums are complete.
+    with tempfile.TemporaryDirectory(prefix='axis-setup-build-', dir=OUT_DIR.parent) as tmp:
         tmp_dir = Path(tmp)
+        setup_path = tmp_dir / INSTALLER_NAME
+        portable_path = tmp_dir / PORTABLE_NAME
         stub_exe = tmp_dir / 'AxisSetupStub.exe'
         version_cs = tmp_dir / 'AssemblyVersion.g.cs'
         payload_zip = tmp_dir / 'payload.zip'
@@ -123,33 +121,36 @@ def main() -> None:
         print('2/4 Compressing standalone Electron + Python 3.13 + original web/dist payload...', flush=True)
         build_zip(UNPACKED_DIR, payload_zip)
         payload_len = payload_zip.stat().st_size
-        payload_sha = hashlib.sha256()
         with payload_zip.open('rb') as stream:
-            for chunk in iter(lambda: stream.read(1024 * 1024), b''):
-                payload_sha.update(chunk)
+            payload_sha = hashlib.file_digest(stream, 'sha256').digest()
         print(f'    Payload ZIP size: {payload_len / 1024 / 1024:.2f} MB', flush=True)
 
         print(f'3/4 Assembling self-verifying {INSTALLER_NAME}...', flush=True)
-        offset = len(stub_bytes)
-        trailer = struct.pack('<QQ', offset, payload_len) + payload_sha.digest() + TRAILER_MAGIC
-        assert len(trailer) == 56
+        trailer = sfx_trailer(len(stub_bytes), payload_len, payload_sha)
         with setup_path.open('wb') as out:
             out.write(stub_bytes)
             with payload_zip.open('rb') as src:
-                for chunk in iter(lambda: src.read(1024 * 1024), b''):
-                    out.write(chunk)
+                shutil.copyfileobj(src, out, length=1024 * 1024)
             out.write(trailer)
 
         print(f'4/4 Building portable archive {PORTABLE_NAME} and SHA256SUMS.txt...', flush=True)
         build_zip(UNPACKED_DIR, portable_path, root_prefix=f'Axis-Evo-{CONTAINER_VERSION}')
 
-    lines = []
-    for artifact in (setup_path, portable_path):
-        digest = sha256_file(artifact)
-        lines.append(f'{digest}  {artifact.name}')
-        print(f'    {artifact.name}: {artifact.stat().st_size / 1024 / 1024:.2f} MB  sha256={digest}', flush=True)
+        checksum = sha256_file(setup_path)
+        feed = UpdateFeed.SFX.publish(setup_path, checksum)
+        checksums = tmp_dir / 'SHA256SUMS.txt'
+        lines = []
+        for artifact in (setup_path, portable_path, feed):
+            digest = checksum if artifact == setup_path else sha256_file(artifact)
+            lines.append(f'{digest}  {artifact.name}')
+            print(f'    {artifact.name}: {artifact.stat().st_size / 1024**2:.2f} MiB  sha256={digest}', flush=True)
+        checksums.write_text('\n'.join(lines) + '\n', encoding='utf-8')
 
-    (OUT_DIR / 'SHA256SUMS.txt').write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        # Never advertise a mixed release if replacing an individual Windows file fails.
+        (OUT_DIR / feed.name).unlink(missing_ok=True)
+        (OUT_DIR / checksums.name).unlink(missing_ok=True)
+        for artifact in (setup_path, portable_path, checksums, feed):
+            artifact.replace(OUT_DIR / artifact.name)
     print(f'Installer deliverables ready at: {OUT_DIR}', flush=True)
 
 

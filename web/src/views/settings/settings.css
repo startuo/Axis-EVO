@@ -31,6 +31,7 @@
 .settings-loading { display: flex; align-items: center; gap: 10px; color: var(--text-muted); padding: 30px 0; }
 
 .set-section { max-width: 760px; display: flex; flex-direction: column; gap: 16px; }
+.set-installer-path { overflow-wrap: anywhere; user-select: text; }
 .set-section-head { display: flex; gap: 12px; align-items: flex-start; }
 .set-section-icon {
   flex: 0 0 auto; width: 38px; height: 38px; border-radius: var(--radius-card);

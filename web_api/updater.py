@@ -1,29 +1,23 @@
 """Manual desktop update checks, verified transfer and local SQLite backups."""
 from contextlib import closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
 import ipaddress
-import json
 import os
 from pathlib import Path
 import re
 import sqlite3
 import stat
-from tempfile import mkdtemp
-from threading import RLock
+from tempfile import NamedTemporaryFile, mkdtemp
+from threading import Lock
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
-from .release_meta import FINAL_RELEASE_NUMBER, RELEASE, RELEASES, installer_name, matches_version_tuple, version_tuple
-from .schemas import ApiError, no_redirected_parents, strict_json
-
-
-MAX_INSTALLER_BYTES = 128 * 1024 * 1024
-_MAX_FEED_BYTES = 64 * 1024
-_HASH = re.compile(r'[a-f0-9]{64}\Z')
-_FIELDS = {'version','versionTuple','channel','installerName','installerUrl','sha256','sizeBytes',
-    'minMemorySchemaVersion','releaseNotes','publishedAt'}
+from .release_meta import RELEASE, RELEASES, version_tuple
+from .schemas import ApiError, no_redirected_parents
+from .update_feed import UpdateFeed
 
 
 def _fault(code, message, status=409):
@@ -74,33 +68,6 @@ class _Redirect(HTTPRedirectHandler):
         return super().redirect_request(req,fp,code,msg,headers,newurl)
 
 
-def _channel_allowed(channel, parsed_version):
-    if type(channel) is not str or parsed_version is None:
-        return False
-    if channel == 'stable':
-        return RELEASE['channel'] in ('preview', 'stable') and parsed_version[3] == FINAL_RELEASE_NUMBER
-    return channel == RELEASE['channel']
-
-
-def _manifest(raw):
-    try:
-        value = strict_json(raw, _MAX_FEED_BYTES)
-        parsed = version_tuple(value.get('version')) if type(value) is dict else None
-        valid = (type(value) is dict and value.keys() == _FIELDS and
-                 all(type(value[key]) is str for key in ('version','channel','installerName','installerUrl','sha256','releaseNotes','publishedAt')) and
-                 _channel_allowed(value['channel'], parsed) and
-                 value['installerName'] == installer_name(value['version']) and _HASH.fullmatch(value['sha256']) and
-                 matches_version_tuple(value['versionTuple'], parsed) and
-                 type(value['sizeBytes']) is int and 0 < value['sizeBytes'] <= MAX_INSTALLER_BYTES and
-                 type(value['minMemorySchemaVersion']) is int and 1 <= value['minMemorySchemaVersion'] <= 65535 and
-                 len(value['releaseNotes']) <= 8192 and len(value['publishedAt']) <= 40)
-        if valid and datetime.fromisoformat(value['publishedAt']).tzinfo is not None:
-            return value
-    except (ApiError, ValueError, TypeError):
-        pass
-    raise _fault('MANIFEST_INVALID','更新清单无效。',422)
-
-
 def _verify(path, manifest):
     path = _checked(path)
     info = path.lstat()
@@ -144,16 +111,27 @@ def _backup_databases(state, version_tuple):
             temporary.rmdir()
 
 
+@dataclass(frozen=True)
+class _UpdateState:
+    offer: dict | None = None
+    downloaded: bool = False
+    pending: bool = False
+
+
 class DesktopUpdater:
-    def __init__(self, state, launch_update, *, feed_url=None, installed_version=None):
+    def __init__(self, state, launch_update, *, feed_url=None, installed_version=None, feed=UpdateFeed.NSIS):
         self.state = _checked(Path(state).absolute())
         self.updates = self.state / 'updates'
+        if feed is UpdateFeed.SFX:
+            # NSIS reads updates/<name> directly. Both hosts may share the same profile.
+            self.updates /= 'sfx'
+        self.feed = feed
         self.signal = launch_update
         installed_tuple = version_tuple(installed_version)
         self.installed_version = installed_version if installed_tuple is not None else RELEASE['version']
         self.installed_tuple = installed_tuple or tuple(RELEASE['versionTuple'])
         self.feed_dir = None
-        self.feed_url = RELEASES + 'latest/download/latest.json'
+        self.feed_url = RELEASES + 'latest/download/' + feed.filename
         self.local_origin = None
         self.local_directory = None
         if feed_url:
@@ -163,11 +141,12 @@ class DesktopUpdater:
                     loopback = ipaddress.ip_address(url.hostname).is_loopback
                 except ValueError:
                     loopback = False
-                if not loopback or url.query or not url.path.endswith('/latest.json'):
+                if not loopback or url.query or not url.path.endswith(('/' + feed.filename, '/' + UpdateFeed.NSIS.filename)):
                     raise _fault('URL_REJECTED','离线 Feed 必须是回路地址或本地目录。')
                 self.local_origin = (url.scheme,url.hostname,port)
                 self.local_directory = url.path.rsplit('/',1)[0]
-                self.feed_url = feed_url
+                # Older AXIS_FEED_URL values name latest.json. Only use their directory.
+                self.feed_url = feed_url.rsplit('/', 1)[0] + '/' + feed.filename
             else:
                 folder = Path(feed_url)
                 if not folder.is_absolute() or str(folder).startswith(('//','\\\\')):
@@ -175,10 +154,16 @@ class DesktopUpdater:
                 self.feed_dir = _checked(folder)
                 if not self.feed_dir.is_dir():
                     raise _fault('URL_REJECTED','离线 Feed 目录不存在。')
-        self._lock = RLock()
-        self.offer = None
-        self.downloaded = False
-        self.pending = False
+        self._lock = Lock()
+        self._state = _UpdateState()
+
+    @property
+    def pending(self):
+        return self._state.pending
+
+    @property
+    def apply_supported(self):
+        return self.signal is not None
 
     def _validate_url(self, url, name, *, redirect=False):
         if self.local_origin:
@@ -205,62 +190,75 @@ class DesktopUpdater:
             raise _fault('FETCH_FAILED','无法读取更新源或安装包。',502) from error
 
     def status(self):
-        return {'enabled':True,'currentVersion':self.installed_version,'currentVersionTuple':list(self.installed_tuple),
-                'available':self.offer is not None,'downloaded':self.downloaded,'pending':self.pending,
-                'release':({key:self.offer[key] for key in ('version','sizeBytes','releaseNotes','publishedAt')}
-                           if self.offer else None)}
+        # A status poll must not wait on the network or mix two different offers.
+        state = self._state
+        offer = state.offer
+        result = {'enabled': True, 'currentVersion': self.installed_version, 'currentVersionTuple': list(self.installed_tuple),
+                  'applySupported': self.apply_supported, 'available': offer is not None,
+                  'downloaded': state.downloaded, 'pending': state.pending,
+                  'release': ({key: offer[key] for key in ('version', 'sizeBytes', 'releaseNotes', 'publishedAt')}
+                              if offer else None)}
+        if state.downloaded and not self.apply_supported:
+            result['installerPath'] = str(self.updates / offer['installerName'])
+        return result
+
+    def _download(self, offer, target):
+        _checked(self.updates).mkdir(parents=True, exist_ok=True)
+        digest = hashlib.sha256()
+        count = 0
+        output = NamedTemporaryFile('wb', dir=self.updates, suffix='.part', delete=False)
+        partial = Path(output.name)
+        try:
+            with output, self._open(offer['installerUrl'], offer['installerName']) as incoming:
+                while payload := incoming.read(256 * 1024):
+                    count += len(payload)
+                    if count > offer['sizeBytes']:
+                        raise _fault('INTEGRITY_FAILED', '安装包大小或 SHA-256 校验失败。', 422)
+                    digest.update(payload)
+                    output.write(payload)
+                output.flush()
+                os.fsync(output.fileno())
+            if count != offer['sizeBytes'] or digest.hexdigest() != offer['sha256']:
+                raise _fault('INTEGRITY_FAILED', '安装包大小或 SHA-256 校验失败。', 422)
+            self.feed.verify_format(_checked(partial), count)
+            _checked(partial).replace(_checked(target))
+        finally:
+            partial.unlink(missing_ok=True)
 
     def perform(self, action):
+        if action == 'apply' and not self.apply_supported:
+            raise _fault('HOST_UNAVAILABLE', '当前桌面端不支持自动安装。')
         with self._lock:
             if self.pending:
                 raise _fault('APPLY_PENDING','更新已准备重启。')
             if action == 'check':
-                self.offer = None
-                self.downloaded = False
-                with self._open(self.feed_url,'latest.json') as stream:
-                    offer = _manifest(stream.read(_MAX_FEED_BYTES + 1))
+                self._state = _UpdateState()
+                with self._open(self.feed_url, self.feed.filename) as stream:
+                    offer = self.feed.read(stream)
                 if not self.feed_dir:
                     self._validate_url(offer['installerUrl'],offer['installerName'])
                 if tuple(offer['versionTuple']) > self.installed_tuple:
-                    self.offer = offer
+                    self._state = _UpdateState(offer)
                 return self.status()
-            if not self.offer:
+            offer = self._state.offer
+            if not offer:
                 raise _fault('CHECK_REQUIRED','请先检查可用更新。')
-            offer = self.offer
             target = _checked(self.updates / offer['installerName'])
             if action == 'download':
-                self.downloaded = False
-                _checked(self.updates).mkdir(exist_ok=True)
-                partial = _checked(target.with_suffix('.exe.part'))
-                partial.unlink(missing_ok=True)
-                digest = hashlib.sha256()
-                count = 0
-                try:
-                    with self._open(offer['installerUrl'],offer['installerName']) as incoming, partial.open('xb') as output:
-                        while payload := incoming.read(256 * 1024):
-                            count += len(payload)
-                            if count > offer['sizeBytes']:
-                                raise _fault('INTEGRITY_FAILED','安装包大小或 SHA-256 校验失败。',422)
-                            digest.update(payload)
-                            output.write(payload)
-                        output.flush()
-                        os.fsync(output.fileno())
-                    if count != offer['sizeBytes'] or digest.hexdigest() != offer['sha256']:
-                        raise _fault('INTEGRITY_FAILED','安装包大小或 SHA-256 校验失败。',422)
-                    _checked(partial).replace(target)
-                finally:
-                    partial.unlink(missing_ok=True)
-                self.downloaded = True
+                self._state = _UpdateState(offer)
+                self._download(offer, target)
+                self._state = _UpdateState(offer, downloaded=True)
                 return self.status()
-            if action != 'apply' or not self.downloaded:
+            if action != 'apply' or not self._state.downloaded:
                 raise _fault('DOWNLOAD_REQUIRED','请先下载并校验安装包。')
             try:
                 _verify(target,offer)
             except FileNotFoundError as error:
                 raise _fault('INTEGRITY_FAILED','已校验的安装包不存在。',422) from error
             backup = _backup_databases(self.state,offer['versionTuple'])
-            self.pending = True
+            self._state = _UpdateState(offer, downloaded=True, pending=True)
             return self.status() | backup
 
     def handoff(self):
-        self.signal(self.offer['installerName'],self.offer['sha256'])
+        offer = self._state.offer
+        self.signal(offer['installerName'], offer['sha256'])

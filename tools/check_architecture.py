@@ -70,6 +70,13 @@ def imported_names(tree, package):
 def forbidden(source, target):
     if source.startswith("axis_evo.") or source == "axis_evo":
         return target == "web_api" or target.startswith("web_api.")
+    if source == "web_api.release_meta":
+        return target.startswith(("web_api.", "axis_evo."))
+    if source == "web_api.update_feed" and target.startswith(("web_api.", "axis_evo.")):
+        # The two Windows builders use the wire contract without loading a desktop runtime.
+        return not any(target == module or target.startswith(module + ".") for module in (
+            "web_api.release_meta", "web_api.schemas", "web_api.memory.schema",
+        ))
     if source == "web_api.agent_transcript":
         return target in {"web_api.agent_service", "web_api.agent_http", "web_api.runtime_http"}
     if source == "web_api.runtime_storage":
