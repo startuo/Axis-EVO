@@ -1,7 +1,7 @@
 {
-  "version": "0.2.0-preview.1",
-  "versionTuple": [0, 2, 0, 1],
+  "version": "0.2.0-preview.2",
+  "versionTuple": [0, 2, 0, 2],
   "channel": "preview",
-  "tag": "v0.2.0-preview.1",
-  "releaseNotes": "0.2.0-preview.1 introduces a frameless Electron desktop shell with an integrated command bar, a custom branded Windows installer, and DSH-style free model endpoint, OS-keychain API key, and proxy configuration."
+  "tag": "v0.2.0-preview.2",
+  "releaseNotes": "0.2.0-preview.2 concludes the 0.2.0 preview line with 33 architecture-governance commits (0 Python/TypeScript cycles, up to 16.85x faster SQLite schema checks), AXOWN001 ownership-verified SFX uninstall protection, isolated SFX update feed (latest-sfx.json), 53 trimmed Electron locales, Windows ProgramData child-environment fix, 82 publicly verifiable Core tests with Ubuntu/Windows CI, and judge-facing README/5-minute defense script."
 }

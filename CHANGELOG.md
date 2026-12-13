@@ -4,6 +4,15 @@
 
 ---
 
+## 0.2.0-preview.2 · 0.2.0 预览最终收官版
+
+### 发布打包
+
+- 将发布元数据统一升至 `0.2.0-preview.2`（`versionTuple: [0, 2, 0, 2]`），包含前端三主题与无边框顶栏精修、33 笔架构治理修复（双端 0 环路、外观跨端口恢复、模型配置并发锁与防静默切换、`AXOWN001` 归属核验安全卸载、独立 `latest-sfx.json` 更新清单）、Windows 子进程 `ProgramData` 修复、53 个无用 Electron 语言包裁剪与公开 Core 测试 / CI 收官。
+- 发布 `Axis-Evo-0.2.0-preview.2-Setup.exe`、`Axis-Evo-0.2.0-preview.2-win-x64-portable.zip`、`latest-sfx.json` 与 `SHA256SUMS.txt`；至此正式结束 0.2.0 预览线功能开发并冻结桌面端。
+
+---
+
 ## Stage T4 · 公开复验与答辩
 
 ### 新增
