@@ -1,0 +1,13 @@
+{
+  "schema_version": 1,
+  "task_id": "agent_baseline_timeout",
+  "title": "Update a controlled timeout configuration",
+  "goal": "Change timeout from 10 to 20 in config.json. Independent Acceptance must pass.",
+  "workspace": {"seed_dir": "seed"},
+  "acceptance": {
+    "pytest": {"enabled": false, "args": []},
+    "file_assertions": [
+      {"path": "config.json", "operator": "equals", "expected": "{\"timeout\": 20}\n"}
+    ]
+  }
+}

@@ -1,3 +1,6 @@
 # Preserve pinned upstream evidence bytes on every checkout.
 third_party/awesome_copilot/meeting_minutes/SKILL.md -text
 third_party/awesome_copilot/meeting_minutes/LICENSE -text
+
+# Crash tests compare the seed bytes and SHA-256 across Windows and Linux.
+tests/fixtures/**/*.json text eol=lf

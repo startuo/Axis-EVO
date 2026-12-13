@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, unlinkSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -78,5 +78,16 @@ if (rceditBin && existsSync(exePath) && existsSync(iconPath)) {
 }
 
 const unpacked = join(desktopRoot, 'release/win-unpacked');
+const locales = join(unpacked, 'locales');
+const keep = new Set(['zh-CN.pak', 'en-US.pak']);
+const packages = readdirSync(locales, { withFileTypes: true })
+  .filter((entry) => entry.isFile() && entry.name.endsWith('.pak'))
+  .map((entry) => entry.name);
+for (const name of keep) {
+  if (!packages.includes(name)) throw new Error('Missing Electron locale: ' + name);
+}
+for (const name of packages) {
+  if (!keep.has(name)) unlinkSync(join(locales, name));
+}
 recordPackedRelease(unpacked);
 console.log('Standalone unpacked Electron app ready at:', unpacked);
