@@ -22,7 +22,10 @@ export function useRuntimeWorkbench(route: string, navigate: (path: string) => v
   const [selectedProject, setSelectedProject] = useState("");
   const projectId = parsed.project ?? selectedProject;
   const [profiles, setProfiles] = useState<RuntimeProfiles | null>(null);
-  const [selectedProfile, setSelectedProfile] = useState("");
+  // Only the first populated catalog may choose a default. A lost revision
+  // clears the selection until the user chooses again, even across reloads.
+  const [profileChoice, setSelectedProfile] = useState<string | null>(null);
+  const selectedProfile = profileChoice ?? "";
   const [selectedSkill, setSelectedSkill] = useState("");
   const [interactionMode, setInteractionMode] = useState<'chat'|'task'>('chat');
   const [catalog, setCatalog] = useState<{ project: string; data: RuntimeThreadSummary[] }>({ project: "", data: [] });
@@ -109,9 +112,11 @@ export function useRuntimeWorkbench(route: string, navigate: (path: string) => v
       if (controller.signal.aborted) return;
       setProfiles(data);
       setSelectedProfile(current => {
-        if (data.profiles.some(item => `${item.id}@${item.revision}` === current)) return current;
+        if (current !== null) {
+          return data.profiles.some(item => `${item.id}@${item.revision}` === current) ? current : "";
+        }
         const chosen = data.profiles.find(item => item.id === data.activeProfileId) ?? data.profiles[0];
-        return chosen ? `${chosen.id}@${chosen.revision}` : "";
+        return chosen ? `${chosen.id}@${chosen.revision}` : null;
       });
     }).catch(failure => { if (!controller.signal.aborted) reportError(failure); });
     return () => controller.abort();

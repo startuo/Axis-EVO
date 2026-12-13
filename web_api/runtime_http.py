@@ -463,8 +463,9 @@ class RuntimeHandler(WorkbenchHandler):
             elif len(parts) == 5 and parts[:3] == ["api", "runtime", "providers"] and parts[4] == "revisions":
                 result = runtime.providers.edit(parts[3], body)
                 status = 201
-            elif len(parts) == 5 and parts[:3] == ["api", "runtime", "providers"] and parts[4] == "activate" and body == {}:
-                result = runtime.providers.activate(parts[3])
+            elif (len(parts) == 5 and parts[:3] == ["api", "runtime", "providers"]
+                  and parts[4] == "activate" and body.keys() <= {"expectedRevision"}):
+                result = runtime.providers.activate(parts[3], body)
             elif len(parts) == 5 and parts[:3] == ["api", "runtime", "providers"] and parts[4] in ('archive', 'restore') and body == {}:
                 action = runtime.providers.delete if parts[4] == 'archive' else runtime.providers.restore
                 result = action(parts[3])

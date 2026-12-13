@@ -469,6 +469,18 @@ class ProviderStore:
         if snapshot.get("archived"):
             raise ApiError("PROVIDER_ARCHIVED", "Restore this provider profile before using it.", 409)
 
+    def _current_for_write(self, connection, profile_id, body):
+        """Compare inside the caller's write transaction, before any side effect."""
+        current = self._load(connection, profile_id)
+        self._require_available(current)
+        if type(body) is dict and "expectedRevision" in body:
+            expected = body["expectedRevision"]
+            if type(expected) is not int or not 1 <= expected <= MAX_PROFILE_REVISIONS:
+                raise ApiError("INVALID_PROVIDER_PROFILE", "Invalid provider revision.")
+            if expected != current["revision"]:
+                raise ApiError("PROVIDER_REVISION_CHANGED", "此模型配置已更新。请重新打开配置后再操作。", 409)
+        return current
+
     def get(self, profile_id, revision=None):
         connection = self.connect()
         try:
@@ -549,17 +561,11 @@ class ProviderStore:
         connection = self.connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            previous = self._load(connection, profile_id)
-            self._require_available(previous)
-            # Compare under the same write lock that appends the revision. Older
-            # clients omit the precondition. It is never part of the stored hash.
+            previous = self._current_for_write(connection, profile_id, body)
+            # Request preconditions never participate in the stored hash.
             if type(body) is dict and "expectedRevision" in body:
                 body = dict(body)
-                expected = body.pop("expectedRevision")
-                if type(expected) is not int or not 1 <= expected <= MAX_PROFILE_REVISIONS:
-                    raise ApiError("INVALID_PROVIDER_PROFILE", "Invalid provider revision.")
-                if expected != previous["revision"]:
-                    raise ApiError("PROVIDER_REVISION_CHANGED", "此模型配置已更新。请重新打开配置后再保存。", 409)
+                del body["expectedRevision"]
             revision = previous["revision"] + 1
             if revision > MAX_PROFILE_REVISIONS:
                 raise ApiError("PROVIDER_LIMIT", "The provider revision limit has been reached.", 409)
@@ -579,12 +585,11 @@ class ProviderStore:
         finally:
             connection.close()
 
-    def activate(self, profile_id):
+    def activate(self, profile_id, body=None):
         connection = self.connect()
         try:
             connection.execute("BEGIN IMMEDIATE")
-            result = self._load(connection, profile_id)
-            self._require_available(result)
+            result = self._current_for_write(connection, profile_id, body)
             _insert_one(connection, """INSERT INTO provider_active_profile(singleton,profile_id) VALUES (1,?)
                 ON CONFLICT(singleton) DO UPDATE SET profile_id=excluded.profile_id""", (profile_id,))
             connection.commit()

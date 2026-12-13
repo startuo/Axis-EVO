@@ -46,8 +46,8 @@ export function RuntimeProviderConnect({data,token,reload,reportError,onChat}:{
     if(pending.current||!profile||!connected)return;
     pending.current=true;setBusy(true);
     try{
-      await runtimeApi.activateProfile(profile.id,token);
-      if(mounted.current){reload();onChat?.(profile);}
+      const selected=await runtimeApi.activateProfile(profile,token);
+      if(mounted.current){reload();onChat?.(selected);}
     }catch(error){if(mounted.current)reportError(error);}
     finally{pending.current=false;if(mounted.current)setBusy(false);}
   }
