@@ -16,8 +16,11 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 from .release_meta import RELEASE, RELEASES, version_tuple
-from .schemas import ApiError, no_redirected_parents
+from .schemas import ApiError, no_redirected_parents, strict_json
 from .update_feed import UpdateFeed
+
+_RELEASES_API = 'https://api.github.com/repos/startuo/Axis-EVO/releases?per_page=10'
+_MAX_API_BYTES = 256 * 1024
 
 
 def _fault(code, message, status=409):
@@ -57,6 +60,15 @@ def _release_url(url, name, *, redirect=False):
     if (parsed.scheme != 'https' or port not in (None,443)
             or not (parsed.hostname == 'github.com' and repository and not parsed.query or asset)):
         raise _fault('URL_REJECTED','更新地址不在允许范围内。')
+
+
+def _releases_api_url(url):
+    parsed, port = _url(url)
+    if (parsed.scheme != 'https' or port not in (None, 443)
+            or parsed.hostname != 'api.github.com'
+            or parsed.path != '/repos/startuo/Axis-EVO/releases'
+            or parsed.query != 'per_page=10'):
+        raise _fault('URL_REJECTED', '更新地址不在允许范围内。')
 
 
 class _Redirect(HTTPRedirectHandler):
@@ -189,6 +201,55 @@ class DesktopUpdater:
         except (OSError, URLError) as error:
             raise _fault('FETCH_FAILED','无法读取更新源或安装包。',502) from error
 
+    def _discover_remote_feed_url(self):
+        # GitHub's /releases/latest skips pre-releases; preview clients discover via the releases list API.
+        _releases_api_url(_RELEASES_API)
+        redirect = _Redirect(_releases_api_url)
+        opener = build_opener(redirect)
+        headers = {
+            'User-Agent': 'Axis-Evo-Updater/1',
+            'Accept': 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28',
+            'Accept-Encoding': 'identity',
+        }
+        try:
+            with opener.open(Request(_RELEASES_API, headers=headers), timeout=15) as stream:
+                raw = stream.read(_MAX_API_BYTES + 1)
+            releases = strict_json(raw, _MAX_API_BYTES)
+        except (OSError, URLError, ValueError, RecursionError, ApiError):
+            return None
+        if type(releases) is not list:
+            return None
+        allow_prerelease = RELEASE['channel'] == 'preview'
+        for entry in releases:
+            if type(entry) is not dict or entry.get('draft'):
+                continue
+            if entry.get('prerelease') and not allow_prerelease:
+                continue
+            assets = entry.get('assets')
+            if type(assets) is not list:
+                continue
+            for asset in assets:
+                if (type(asset) is not dict or asset.get('name') != self.feed.filename
+                        or asset.get('state') not in (None, 'uploaded')):
+                    continue
+                url = asset.get('browser_download_url')
+                if type(url) is not str:
+                    continue
+                try:
+                    _release_url(url, self.feed.filename)
+                except ApiError:
+                    continue
+                return url
+        return None
+
+    def _resolve_check_url(self):
+        if self.feed_dir or self.local_origin:
+            return self.feed_url
+        if RELEASE['channel'] == 'preview':
+            return self._discover_remote_feed_url() or self.feed_url
+        return self.feed_url
+
     def status(self):
         # A status poll must not wait on the network or mix two different offers.
         state = self._state
@@ -233,7 +294,8 @@ class DesktopUpdater:
                 raise _fault('APPLY_PENDING','更新已准备重启。')
             if action == 'check':
                 self._state = _UpdateState()
-                with self._open(self.feed_url, self.feed.filename) as stream:
+                check_url = self._resolve_check_url()
+                with self._open(check_url, self.feed.filename) as stream:
                     offer = self.feed.read(stream)
                 if not self.feed_dir:
                     self._validate_url(offer['installerUrl'],offer['installerName'])
