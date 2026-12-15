@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "axis-skills"
+version = "1.0.0"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+axis-skills = "axis_skills.cli:main"
+
+[tool.setuptools]
+packages = ["axis_skills"]
+package-dir = {axis_skills = "."}
