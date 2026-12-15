@@ -1,4 +1,4 @@
-"""SQLite v1. Snapshots are immutable, inventory points only to the last complete scan."""
+"""SQLite v2. Snapshots are immutable, inventory points only to the last complete scan."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -7,6 +7,7 @@ import sqlite3
 from .codex_observer import observe
 from .paths import identifier
 from .scanner import discover
+from .schema_v2 import upgrade
 
 MODES = ("AUDIT_ONLY", "STRICT_GATE", "EVOLVE_SKILL", "META_RSI")
 LEGACY = {"OFF": "AUDIT_ONLY", "OBSERVE": "AUDIT_ONLY", "AUTO": "STRICT_GATE"}
@@ -78,9 +79,20 @@ def connect(roots, path=None, *, readonly=False, existing=False):
         if (empty or not (readonly or existing)) and version == 0 and not db.execute("SELECT 1 FROM sqlite_master").fetchone():
             db.execute("PRAGMA journal_mode=WAL")
             db.executescript(SCHEMA)
-        if (db.execute("PRAGMA user_version").fetchone()[0] != 1 or
-                [r[0] for r in db.execute("SELECT version FROM schema_version")] != [1] or
-                not empty and db.execute("PRAGMA journal_mode").fetchone()[0] != "wal"):
+        if not empty and db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+            raise ValueError("incompatible ledger")
+        if db.execute("PRAGMA user_version").fetchone()[0] == 1:
+            if readonly and not empty:
+                # Preview v1 without upgrading the user's database on a query.
+                copy = sqlite3.connect(":memory:")
+                db.backup(copy)
+                db.close()
+                db = copy
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys=ON")
+            upgrade(db)
+        if (db.execute("PRAGMA user_version").fetchone()[0] != 2 or
+                [r[0] for r in db.execute("SELECT version FROM schema_version")] != [2]):
             raise ValueError("incompatible ledger")
         if readonly:
             db.execute("PRAGMA query_only=ON")
@@ -106,7 +118,7 @@ def scan(db, roots):
                 columns = ",".join(fields)
                 params = ",".join(":"+k for k in fields)
                 sid = db.execute(f"INSERT INTO skill_snapshots({columns}) VALUES({params})", fields).lastrowid
-            db.execute("INSERT INTO inventory VALUES(?,?,?)", (scope, fields["skill_key"], sid))
+            db.execute("INSERT INTO inventory VALUES(?,?,?,?)", (scope, fields["skill_key"], sid, snap.enabled))
         stats = observe(db, roots, snapshots)
     return {"snapshots": len(snapshots), "logs": stats, "scannedAt": captured}
 
@@ -115,7 +127,8 @@ def mode(db, scope):
     row = db.execute("SELECT * FROM evolution_mode_config WHERE scope_id=?", (scope,)).fetchone()
     return {"mode": row["mode"] if row else MODES[0], "maxCalls": row["max_calls"] if row else 0,
             "maxTokens": row["max_tokens"] if row else 0, "maxCostMicros": row["max_cost_micros"] if row else 0,
-            "executionEnabled": False, "reserved": MODES[2:], "legacyModeMap": LEGACY}
+            "executionEnabled": bool(row and row["mode"] == MODES[2] and row["max_calls"] and row["max_tokens"]),
+            "executionRequires": "EXPLICIT_CLI", "reserved": MODES[3:], "metaRsiPhase": 3, "legacyModeMap": LEGACY}
 
 
 def set_mode(db, scope, config):
@@ -149,10 +162,10 @@ def save_profile(db, scope, name, enable, disable):
     return profiles(db, scope, name)
 
 
-def proposals(db, scope):
+def proposals(db, scope, *, pending=True):
     return {"items": [dict(r) for r in db.execute("""SELECT id,proposal_type AS proposalType,
         target_skill_key AS skillKey,base_bundle_sha256 AS baseBundleSha256,rationale,status,created_at AS createdAt
-        FROM skill_proposals WHERE scope_id=? AND status='PENDING' ORDER BY id DESC""", (scope,))]}
+        FROM skill_proposals WHERE scope_id=? AND (NOT ? OR status='PENDING') ORDER BY id DESC""", (scope, pending))]}
 
 
 def propose(db, scope, skillKey, proposalType, baseBundleSha256, rationale="MANUAL_REVIEW"):
@@ -171,3 +184,15 @@ def propose(db, scope, skillKey, proposalType, baseBundleSha256, rationale="MANU
         pid = db.execute("""SELECT id FROM skill_proposals WHERE scope_id=? AND proposal_type=?
             AND target_skill_key=? AND base_bundle_sha256=? AND status='PENDING'""", key).fetchone()[0]
     return {"id": pid, "status": "PENDING", "applied": False}
+
+
+def decide(db, scope, proposal_id, decision):
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        result = db.execute("""INSERT INTO proposal_decisions
+            SELECT id,scope_id,target_skill_key,base_bundle_sha256,?,? FROM skill_proposals
+            WHERE id=? AND scope_id=? AND status='PENDING'""",
+                            (decision, now().isoformat(), proposal_id, scope))
+        if result.rowcount != 1:
+            raise ValueError("missing pending proposal")
+    return {"id": proposal_id, "status": decision}

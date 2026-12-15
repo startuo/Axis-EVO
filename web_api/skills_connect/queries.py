@@ -27,14 +27,15 @@ def activity(db, scope, days):
 def report(db, scope, days=60):
     events = activity(db, scope, days)
     items = []
-    for r in db.execute("""SELECT s.* FROM inventory i JOIN skill_snapshots s ON s.id=i.snapshot_id
+    for r in db.execute("""SELECT s.*,i.host_enabled FROM inventory i JOIN skill_snapshots s ON s.id=i.snapshot_id
                             WHERE i.scope_id=? ORDER BY s.name,s.skill_key""", (scope,)):
         key = r["skill_key"]
         seen = events[key]
         issues = json.loads(r["issues_json"])
         items.append({
             "name": r["name"], "skillKey": key, "sourceAlias": r["source_alias"], "scope": r["scope"],
-            "host": r["host"], "class": r["category"], "bundleSha256": r["bundle_sha256"],
+            "host": r["host"], "hostEnabled": None if r["host_enabled"] is None else bool(r["host_enabled"]),
+             "class": r["category"], "bundleSha256": r["bundle_sha256"],
             "skillMdSha256": r["skill_md_sha256"], "snapshotId": r["id"], "capturedAt": r["captured_at"],
             "fileCount": r["file_count"], "companions": r["file_count"]-int(bool(r["skill_md_sha256"])),
             "totalBytes": r["total_bytes"], "metadataTokens": r["metadata_tokens"], "bodyTokens": r["body_tokens"],
@@ -60,13 +61,14 @@ def evidence(db, scope, skill, days=60):
 
 
 def versions(db, scope, skill):
-    rows = db.execute("""SELECT s.*,i.snapshot_id IS NOT NULL AS current FROM skill_snapshots s
+    rows = db.execute("""SELECT s.*,i.host_enabled,i.snapshot_id IS NOT NULL AS current FROM skill_snapshots s
         LEFT JOIN inventory i ON i.snapshot_id=s.id WHERE s.scope_id=? AND (s.name=? OR s.skill_key=?)
         ORDER BY current DESC,s.id DESC""", (scope, skill, skill)).fetchall()
     if not rows:
         raise ValueError("unknown version")
     return [{"id": r["id"], "name": r["name"], "skillKey": r["skill_key"], "sourceAlias": r["source_alias"],
-             "current": bool(r["current"]), "bundleSha256": r["bundle_sha256"], "skillMdSha256": r["skill_md_sha256"],
+             "current": bool(r["current"]), "hostEnabled": None if r["host_enabled"] is None else bool(r["host_enabled"]),
+              "bundleSha256": r["bundle_sha256"], "skillMdSha256": r["skill_md_sha256"],
              "bodySha256": r["body_sha256"], "bodyTokens": r["body_tokens"], "capturedAt": r["captured_at"],
              "issues": json.loads(r["issues_json"]), "files": json.loads(r["file_manifest_json"])} for r in rows]
 

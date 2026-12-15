@@ -76,6 +76,12 @@ def overlaps(skills):
 
 def audit(items, days, coverage):
     live = [i for i in items if i["evidenceLevel"] != "E0_INSTALLED"]
+    def eligible(item):
+        return item["class"] != "curated" and item["hostEnabled"] is not False
+
+    custom = [i for i in live if eligible(i) and i["class"] == "custom"]
+    disabled = [i for i in live if i["hostEnabled"] is False and i["class"] != "curated"]
+    catalog = [i for i in items if i["class"] == "curated"]
     by_name = defaultdict(list)
     for item in live:
         by_name[item["name"]].append(item)
@@ -91,28 +97,41 @@ def audit(items, days, coverage):
         variants = defaultdict(list)
         for i in copies:
             variants[i["bundleSha256"]].append(i)
-        groups.append({"name": name, "crossRoot": len({i["sourceAlias"] for i in copies}) > 1,
+        enabled = [i for i in copies if eligible(i)]
+        active_kind = None
+        if len(enabled) >= 2:
+            active_kind = "FORK" if len({i["bundleSha256"] for i in enabled}) > 1 else "IDENTICAL"
+        groups.append({"name": name, "activeOnly": len(enabled) == len(copies), "activeKind": active_kind,
+                       "includesCatalog": any(i["class"] == "curated" for i in copies), "crossRoot": len({i["sourceAlias"] for i in copies}) > 1,
                        "kind": "FORK" if len(variants) > 1 else "IDENTICAL",
                        "copies": [{"source": i["sourceAlias"], "class": i["class"], "key": i["skillKey"],
+                                   "hostEnabled": i["hostEnabled"],
                                    "bundleSha256": i["bundleSha256"]} for i in copies]})
         for same in variants.values():
-            for item in same[1:]:
+            for item in [i for i in same if eligible(i)][1:]:
                 suggest(item, "DEDUPLICATE", "SAME_BUNDLE")
     order = sorted(live, key=lambda i: (-i["metadataTokens"], i["skillKey"]))
     total = sum(i["metadataTokens"] for i in live)
     zero = [i for i in order if not i["activations"]]
     zombies = [i for i in zero if i["metadataTokens"] * len(live) >= total]
-    for i in live:
+    for i in custom:
         if i["healthStatus"] == "BLOATED":
             suggest(i, "PRUNE", "STATIC_BLOAT")
         if i["healthStatus"] == "RETIRE_CANDIDATE" and not i["activations"]:
             suggest(i, "RETIRE", "SCAFFOLD_NO_SIGNAL")
     for i in zombies:
+        if i not in custom:
+            continue
         suggest(i, "PROFILE_TOGGLE", "HIGH_METADATA_NO_SIGNAL")
     conflicts = overlaps(live)
     for item in items:
         item.pop("words")
     summary = {"total": len(items), "discovered": len(live), "metadataTokens": total,
+               "activeCustomTotal": len(custom), "activeCustomMetadataTokens": sum(i["metadataTokens"] for i in custom),
+               "hostDisabledCount": len(disabled), "hostDisabledMetadataTokens": sum(i["metadataTokens"] for i in disabled),
+               "catalogCuratedCount": len(catalog), "catalogCuratedMetadataTokens": sum(i["metadataTokens"] for i in catalog),
+               "activeIdentical": sum(g["activeKind"] == "IDENTICAL" for g in groups),
+               "activeForks": sum(g["activeKind"] == "FORK" for g in groups),
                "bodyTokens": sum(i["bodyTokens"] for i in live),
                "byScope": dict(Counter(i["scope"] for i in items)),
                "byClass": dict(Counter(i["class"] for i in items)),
@@ -125,7 +144,7 @@ def audit(items, days, coverage):
                "activeNames": len({i["name"] for i in live if i["activations"]}),
                "zero": len(zero), "highContextZero": len(zombies)}
     return {"days": days, "summary": summary, "coverage": coverage,
-            "notice": "静态词法估算与触发启发式。日志未见激活不代表未使用。E3–E5 UNVERIFIED。",
+            "notice": "静态词法估算与触发启发式。日志未见激活不代表未使用。启用状态不证明已注入，E3–E5 见隔离对照。",
             "top15": order[:15], "duplicates": groups, "conflicts": conflicts,
             "backups": [i for i in items if i["class"] == "backup"], "zombies": zombies,
             "zeroSignal": [i["skillKey"] for i in zero], "suggestions": suggestions, "items": items}

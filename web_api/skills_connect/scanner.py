@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import tomllib
 
 from .auditor import keywords, score, tokens
 from .paths import checked, digest, identifier, label, unsafe
@@ -140,50 +141,78 @@ def manifest(folder):
 class Snapshot:
     folder: Path  # Ephemeral. Only the explicit column list below crosses the privacy boundary.
     fields: dict
+    enabled: bool | None = None
+
+
+def entry_key(value):
+    return os.path.normcase(os.path.normpath(os.path.expanduser(value)))
+
+
+def config_entries(data):
+    # No generic config object crosses this boundary.
+    skills = tomllib.loads(data.decode("utf-8-sig")).get("skills", {})
+    rows = skills.get("config", []) if isinstance(skills, dict) else []
+    if not isinstance(rows, list):
+        raise ValueError("invalid skills config")
+    return [(entry_key(row["path"]), row.get("enabled") if type(row.get("enabled")) is bool else None)
+            if isinstance(row, dict) and isinstance(row.get("path"), str) else (None, None) for row in rows]
+
+
+def read_config(roots):
+    path = checked(roots.codex / "config.toml")
+    return path.read_bytes() if path.exists() else None
+
+
+def locations(roots):
+    for alias, source in roots.sources().items():
+        checked(source)
+        if source.exists():
+            for folder, blocked in candidates(source):
+                yield alias, folder, blocked, alias + "-" + digest(folder.relative_to(source).as_posix())[:24]
 
 
 def discover(roots):
-    for alias, source in roots.sources().items():
-        checked(source)
-        if not source.exists():
-            continue
-        for folder, blocked in candidates(source):
-            rel = folder.relative_to(source)
-            category = ("backup" if any(".bak" in p.casefold() for p in rel.parts) else
-                        "system" if ".system" in rel.parts else
-                        "curated" if ".curated" in rel.parts else "custom")
-            errors = [blocked] if blocked else []
-            key = alias + "-" + digest(rel.as_posix())[:24]
-            bundle, files, size, markdown = None, [], 0, b""
-            if not blocked:
-                try:
-                    bundle, files, size, markdown = manifest(folder)
-                except OSError:
-                    errors.append("UNREADABLE")
-                except IncompleteBundle as error:
-                    errors.append(str(error))
-            name, description, body = "", "", ""
-            if not errors:
-                if not any(f["path"] == "SKILL.md" for f in files):
-                    errors.append("MISSING_SKILL_MD")
-                else:
-                    try:
-                        name, description, body, errors = frontmatter(markdown.decode("utf-8-sig"))
-                    except UnicodeError:
-                        errors.append("ENCODING")
-            if name and name != folder.name:
-                errors.append("NAME_MISMATCH")
-            if category == "backup":
-                errors.append("BACKUP")
-            health, rules, ratio = score(body)
-            yield Snapshot(folder, {
-                "skill_key": key, "name": label(name or folder.name), "source_alias": alias,
-                "scope": "project" if alias.startswith("project-") else "user", "category": category,
-                "bundle_sha256": bundle, "skill_md_sha256": next(
-                    (f["sha256"] for f in files if f["path"] == "SKILL.md"), None),
-                "body_sha256": digest(body), "metadata_tokens": tokens(name+" "+description),
-                "body_tokens": tokens(body), "health_status": health, "hard_rule_count": rules,
-                "scaffolding_ratio": ratio, "file_manifest_json": json.dumps(files),
-                "issues_json": json.dumps(errors), "keywords_json": json.dumps(keywords(description)),
-                "file_count": len(files), "total_bytes": size,
-            })
+    settings = dict(config_entries(read_config(roots) or b""))
+    for alias, folder, blocked, key in locations(roots):
+        yield snapshot(alias, roots.sources()[alias], folder, blocked, key, settings)
+
+
+def snapshot(alias, source, folder, blocked, key, settings):
+    rel = folder.relative_to(source)
+    category = ("backup" if any(".bak" in p.casefold() for p in rel.parts) else
+                "system" if ".system" in rel.parts else
+                "curated" if ".curated" in rel.parts else "custom")
+    errors = [blocked] if blocked else []
+    bundle, files, size, markdown = None, [], 0, b""
+    if not blocked:
+        try:
+            bundle, files, size, markdown = manifest(folder)
+        except OSError:
+            errors.append("UNREADABLE")
+        except IncompleteBundle as error:
+            errors.append(str(error))
+    name, description, body = "", "", ""
+    if not errors:
+        if not any(f["path"] == "SKILL.md" for f in files):
+            errors.append("MISSING_SKILL_MD")
+        else:
+            try:
+                name, description, body, errors = frontmatter(markdown.decode("utf-8-sig"))
+            except UnicodeError:
+                errors.append("ENCODING")
+    if name and name != folder.name:
+        errors.append("NAME_MISMATCH")
+    if category == "backup":
+        errors.append("BACKUP")
+    health, rules, ratio = score(body)
+    return Snapshot(folder, {
+        "skill_key": key, "name": label(name or folder.name), "source_alias": alias,
+        "scope": "project" if alias.startswith("project-") else "user", "category": category,
+        "bundle_sha256": bundle, "skill_md_sha256": next(
+            (f["sha256"] for f in files if f["path"] == "SKILL.md"), None),
+        "body_sha256": digest(body), "metadata_tokens": tokens(name+" "+description),
+        "body_tokens": tokens(body), "health_status": health, "hard_rule_count": rules,
+        "scaffolding_ratio": ratio, "file_manifest_json": json.dumps(files),
+        "issues_json": json.dumps(errors), "keywords_json": json.dumps(keywords(description)),
+        "file_count": len(files), "total_bytes": size,
+    }, settings.get(entry_key(str(folder / "SKILL.md"))))
