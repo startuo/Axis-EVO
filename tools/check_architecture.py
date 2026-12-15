@@ -68,6 +68,10 @@ def imported_names(tree, package):
 
 
 def forbidden(source, target):
+    engine = "web_api.skills_connect"
+    if source == engine or source.startswith(engine + "."):
+        return not (target == engine or target.startswith(engine + ".")
+                    or target.partition(".")[0] in sys.stdlib_module_names)
     if source.startswith("axis_evo.") or source == "axis_evo":
         return target == "web_api" or target.startswith("web_api.")
     if source == "web_api.release_meta":
