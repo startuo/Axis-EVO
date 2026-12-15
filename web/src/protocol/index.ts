@@ -107,6 +107,7 @@ export const workspace = z.object({
   mode: permissionMode,
   authorizedAt: z.string(),
   evolutionPolicy: z.enum(['off', 'observe', 'auto']).optional(),
+  revisionProfileBound: z.boolean().optional(),
   memoryMode: z.enum(['enabled','disabled']).optional(),
   verifierMode: verifierMode.optional(),
 });

@@ -392,6 +392,15 @@ export class HttpAxisClient implements AxisClient {
         this.emit({ type: 'skill.updated', skill: row });
         return row;
       }
+      case 'codex.audit':
+        return this.get('/api/skills-connect/codex/audit');
+      case 'codex.proposals':
+        return this.get('/api/skills-connect/proposals');
+      case 'codex.mode':
+        return this.get('/api/skills-connect/mode');
+      case 'codex.setMode':
+        return this.send('/api/skills-connect/mode', { 'X-Axis-CSRF': await this.authenticate() },
+          { mode: params.mode }, 'PUT');
       case 'skill.setPolicy':
         return this.setSkillPolicy(params);
       case 'skill.feedback':
@@ -680,7 +689,7 @@ export class HttpAxisClient implements AxisClient {
     const policy = text(value.mode).toLowerCase();
     const current = this.workspaces.get(wid);
     if (current && (policy === 'off' || policy === 'observe' || policy === 'auto')) {
-      const next: Workspace = { ...current, evolutionPolicy: policy };
+      const next: Workspace = { ...current, evolutionPolicy: policy, revisionProfileBound: Boolean(value.revisionProfileId) };
       this.workspaces.set(wid, next);
       this.emit({ type: 'workspace.updated', workspace: next });
     }

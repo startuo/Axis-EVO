@@ -58,7 +58,7 @@ export default function ConstellationGraph({ workspaceId, conversationId, initia
         </div>
         <dl className="constellation-metrics">
           <div><dt>误导拦截</dt><dd>{stats.misleadingRejected}</dd></div>
-          <div><dt>累计节省 Token</dt><dd>{stats.totalTokensSaved.toLocaleString()}</dd></div>
+          <div><dt>指令静态精简估算（非运行实测）</dt><dd>{stats.totalTokensSaved.toLocaleString()}</dd></div>
           <div><dt>活跃版本链</dt><dd>{stats.activeSkills}</dd></div>
           <div><dt>重复避坑信号</dt><dd>{stats.pitfallSignals}</dd></div>
         </dl>

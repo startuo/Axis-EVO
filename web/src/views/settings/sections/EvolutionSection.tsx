@@ -1,5 +1,5 @@
 /** Skill 进化策略：off / observe / auto，调用 skills-mcp 的 skill.setPolicy。 */
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { LoaderCircle, Sparkles } from 'lucide-react';
 import type { Settings, Workspace } from '@axis/protocol';
 import { useToast } from '../../../components/Toasts';
@@ -12,7 +12,7 @@ type Policy = Settings['evolutionPolicy'];
 const OPTIONS: { value: Policy; title: string; desc: string }[] = [
   { value: 'off', title: '关闭', desc: '不记录使用反馈，也不生成候选技能。技能库保持静态。' },
   { value: 'observe', title: '观察', desc: '记录反馈并生成候选版本，但必须经人工审核确认后才会采纳。推荐默认。' },
-  { value: 'auto', title: '自动', desc: '对通过评估检查的候选自动采纳为新版本，无需人工介入。' },
+  { value: 'auto', title: '自动', desc: '符合动作条件且通过固定检查的候选可自动采纳。改写技能需要绑定修订模型。' },
 ];
 
 export interface EvolutionSectionProps {
@@ -81,6 +81,56 @@ export function EvolutionSection({ settings, refreshSettings, request, pythonWor
           );
         })}
       </div>}
+      {current === 'auto' && workspace?.revisionProfileBound === false && <p role="status" className="set-policy-desc">
+        AUTO 尚未绑定修订模型。请在工作区演化策略中绑定修订模型及版本，否则需要改写的候选将停在观察阶段。
+      </p>}
+      {pythonWorkspaces && <CodexMode request={request} />}
     </section>
   );
+}
+
+const CONNECT_MODES = [
+  ['AUDIT_ONLY', '只读体检', '检查目录、版本与会话信号，保留人工决策。'],
+  ['STRICT_GATE', '严格门控', '只接收待审提案。不会自动应用或改写文件。'],
+  ['EVOLVE_SKILL', '技能演化 · 预留', '保存策略意向。沙盒验证和模型调用尚未启用。'],
+  ['META_RSI', '元技能优化 · 预留', '保存策略意向。递归优化尚未启用。'],
+];
+
+function CodexMode({ request }: Pick<EvolutionSectionProps, 'request'>) {
+  const [mode, setMode] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let active = true;
+    void request<{ mode: string }>('codex.mode').then(value => {
+      if (active) setMode(value.mode);
+    }).catch(() => { if (active) setError('无法读取 Codex 策略，请检查本地账本。'); });
+    return () => { active = false; };
+  }, [request]);
+  async function choose(value: string) {
+    setBusy(true);
+    setError('');
+    try {
+      const updated = await request<{ mode: string }>('codex.setMode', { mode: value });
+      setMode(updated.mode);
+    } catch {
+      setError('保存失败，请核对本地账本后重试。');
+    } finally {
+      setBusy(false);
+    }
+  }
+  return <div className="set-card">
+    <strong>Codex 技能策略</strong>
+    <p className="set-policy-desc">仅保存本机档位，所有档位均不调用模型。与上方工作区策略独立，关闭和观察对应只读边界，自动对应门控边界。</p>
+    <div className="set-policy-grid cx-modes" role="group" aria-label="Codex 技能策略">
+      {CONNECT_MODES.map(([id, label, description]) => <button key={id} type="button"
+        className={'set-policy-card' + (id === mode ? ' selected' : '')} aria-pressed={id === mode}
+        disabled={!mode || busy} onClick={() => void choose(id)}>
+        <span className="set-policy-title">{label}{id === mode && <span className="set-policy-check">✓</span>}</span>
+        <code>{id}</code>
+        <span className="set-policy-desc">{description}</span>
+      </button>)}
+    </div>
+    {error && <p role="alert">{error}</p>}
+  </div>;
 }

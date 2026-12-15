@@ -23,7 +23,8 @@
 .right-radar[data-lit="true"] { box-shadow: inset 0 0 18px var(--accent-warn-soft); border-color: var(--accent-warn); }
 .right-radar h2 svg { color: var(--accent-warn); }
 .right-radar .right-radar-caption { color: var(--text-primary); }
-.right-radar-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; margin: 12px 0 7px; }
+.right-radar-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 12px 0 7px; }
+.right-radar-stats > div:first-child { grid-column: 1 / -1; }
 .right-radar-stats dt { color: var(--text-secondary); font-size: 12px; }
 .right-radar-stats dd { margin: 3px 0; font: 600 19px/1.1 var(--font-mono); }
 .right-radar > button { margin-top: 8px; }

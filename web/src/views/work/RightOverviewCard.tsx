@@ -69,7 +69,7 @@ export default function RightOverviewCard({ workspace, session, conversation, si
       <h2><Sparkles size={17} aria-hidden /> Skill 自进化雷达</h2>
       <p className="right-radar-caption">AS-ASE 反迎合减法</p>
       {stats && <dl className="right-radar-stats">
-        <div><dt>节省 Token</dt><dd>{stats.totalTokensSaved.toLocaleString()}</dd></div>
+        <div><dt>指令静态精简估算（非运行实测）</dt><dd>{stats.totalTokensSaved.toLocaleString()}</dd></div>
         <div><dt>待审演化</dt><dd>{stats.pendingCycles}</dd></div>
         <div><dt>避坑信号</dt><dd>{stats.pitfallSignals}</dd></div>
       </dl>}

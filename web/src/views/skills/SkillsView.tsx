@@ -20,10 +20,11 @@ import { SkillDetail } from './SkillDetail';
 import type { EvolutionEvidenceSummary, ProductEvolutionCycle, ProductSkillVersion, SkillListResult, SkillVersionInfo } from './types';
 import './skills.css';
 
-type Tab = 'skills' | 'mcp' | 'browser';
+type Tab = 'skills' | 'mcp' | 'browser' | 'codex';
 const MOCK_UI = import.meta.env.MODE === 'test';
 const FixtureMcpPanel = MOCK_UI ? lazy(() => import('./McpPanel').then(module => ({ default: module.McpPanel }))) : null;
 const ConstellationGraph = lazy(() => import('../../components/ConstellationGraph'));
+const CodexAudit = lazy(() => import('./CodexAudit'));
 const SkillAuditPanel = lazy(() => import('./SkillAuditPanel'));
 const NO_WORKSPACES: Workspace[] = [];
 
@@ -240,11 +241,18 @@ export function SkillsView({ workspaces = NO_WORKSPACES, preferredWorkspace, ini
         </div>
       </header>
 
+      {policy === 'auto' && workspaces.find(w => w.id === workspaceId)?.revisionProfileBound === false &&
+        <p className="sk-subtitle" role="status" style={{ margin: '12px 28px 0' }}>
+          AUTO 尚未绑定修订模型。需要改写的候选将停在观察阶段，请为工作区绑定固定版本的修订模型。
+        </p>}
       <div className="sk-tabs" role="tablist" aria-label="技能库分区">
         <button className="sk-tab" role="tab" aria-selected={tab === 'skills'} onClick={() => setTab('skills')}>
           <BookOpen size={14} aria-hidden /> 技能
           {skills.length > 0 && <span className="chip muted">{skills.length}</span>}
           {observingCount > 0 && <span className="chip warn">{observingCount} 观察中</span>}
+        </button>
+        <button className="sk-tab" role="tab" aria-selected={tab === 'codex'} onClick={() => setTab('codex')}>
+          Codex 技能体检（只读）
         </button>
         {FixtureMcpPanel && (
           <button className="sk-tab" role="tab" aria-selected={tab === 'mcp'} onClick={() => setTab('mcp')}>
@@ -259,6 +267,7 @@ export function SkillsView({ workspaces = NO_WORKSPACES, preferredWorkspace, ini
       <div className="sk-body">
         <AnimatePresence mode="wait">
           <motion.div key={tab} className="sk-tab-stage" {...motionProps(reduce, fadeUp)}>
+        {tab === 'codex' && <Suspense fallback={<p role="status">正在打开体检…</p>}><CodexAudit /></Suspense>}
         {tab === 'skills' && auditOpen && workspaceId && <Suspense fallback={<p role="status">正在打开 Skill 体检…</p>}>
           <SkillAuditPanel key={workspaceId} workspaceId={workspaceId} onLocate={id => {
             setAuditStar(id);

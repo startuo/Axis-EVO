@@ -240,3 +240,22 @@
 .sk-sim dt { color: var(--text-primary); }
 .sk-sim dd { margin: 0; overflow-wrap: anywhere; }
 .sk-sim dd span { display: block; }
+
+/* Codex inventory is a read projection, independent of the workspace skill editor. */
+.cx { color: var(--text-primary); font-size: var(--fs-ui); }
+.cx header, .cx li, .cx h3 { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cx header { flex-wrap: wrap; }
+.cx h2, .cx h3 { margin: 0; font-weight: 600; font-size: 18px; }
+.cx p, .cx dt, .cx small, .cx h3 span { color: var(--text-secondary); font-size: var(--fs-label); }
+.cx p { margin: 8px 0 16px; line-height: 1.7; }
+.cx dl, .cx-grid { display: grid; gap: 12px; margin: 4px 0 12px; }
+.cx dl { grid-template-columns: repeat(auto-fit, minmax(min(165px, 100%), 1fr)); }
+.cx-grid { grid-template-columns: repeat(auto-fit, minmax(40%, 1fr)); }
+.cx dl div, .cx-list { padding: 16px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); border-radius: var(--radius-card); min-width: 0; }
+.cx dd { font-weight: 600; font-size: 24px; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
+.cx dl div:last-child dd { color: var(--accent-brand); }
+.cx h3 { font-size: var(--fs-ui); margin-bottom: 8px; }
+.cx ul { list-style: none; margin: 0; padding: 0 6px 0 0; max-height: 168px; overflow-y: auto; }
+.cx li { padding: 9px 0; border-top: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
+.cx small { text-align: right; }
+@media (max-width: 950px) { .cx-grid { grid-template-columns: 1fr; } .sk-tabs { flex-wrap: wrap; } }

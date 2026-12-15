@@ -191,6 +191,11 @@ class RuntimeHandler(WorkbenchHandler):
 
     def _runtime_read(self, path, query=''):
         runtime = self.server.runtime
+        if path.startswith('/api/skills-connect/'):
+            from .skills_connect_http import handle
+            self._authenticated()
+            query_fields(query, set())
+            return handle(path)
         tail = self._agent_tail(path)
         if tail is not None:
             from .agent_http import read
@@ -296,7 +301,7 @@ class RuntimeHandler(WorkbenchHandler):
         self.wfile.write(result.data)
 
     def do_GET(self):
-        if not self.path.startswith(('/api/runtime/', '/api/agent/')):
+        if not self.path.startswith(('/api/runtime/', '/api/agent/', '/api/skills-connect/')):
             return super().do_GET()
         try:
             path, query = self._request_boundary()
@@ -332,12 +337,13 @@ class RuntimeHandler(WorkbenchHandler):
             path, query = self._request_boundary()
             query_fields(query, set())
             agent = self._agent_tail(path)
-            if not path.startswith("/api/runtime/") and agent is None:
+            connect_mode = put and path == '/api/skills-connect/mode'
+            if not connect_mode and not path.startswith("/api/runtime/") and agent is None:
                 return self._unsupported_method()
             global_instructions = agent == ['instructions','global']
             workspace_instructions = bool(agent and len(agent) == 3 and agent[0] == 'workspaces'
                                           and agent[2] == 'instructions')
-            if put and not (global_instructions or workspace_instructions):
+            if put and not (connect_mode or global_instructions or workspace_instructions):
                 return self._unsupported_method()
             origin = self._origin(mutation=True)
             session_route = path in ('/api/runtime/session', '/api/runtime/session/launch',
@@ -392,7 +398,10 @@ class RuntimeHandler(WorkbenchHandler):
             updater = self.server.desktop_updater
             if updater and updater.pending:
                 raise ApiError('UPDATER_APPLY_PENDING','更新已准备重启。',409)
-            if put:
+            if connect_mode:
+                from .skills_connect_http import handle
+                result = handle(path, body)
+            elif put:
                 service = self.server.agent
                 with service._lock:
                     result = service.instructions.save(agent[1] if workspace_instructions else None, body)

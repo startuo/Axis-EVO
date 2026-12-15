@@ -210,3 +210,7 @@
   .settings-nav-btn { width: auto; white-space: nowrap; }
   .set-form-grid, .set-policy-grid { grid-template-columns: 1fr; }
 }
+
+.set-policy-grid.cx-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.cx-modes code { color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
+@media (max-width: 720px) { .set-policy-grid.cx-modes { grid-template-columns: 1fr; } }

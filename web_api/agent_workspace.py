@@ -135,9 +135,10 @@ class AgentWorkspaces:
         changes = list(self.store.iter_records('workspace_settings',workspace_id=workspace_id))
         sources = self._sources(workspace_id)
         settings = changes[-1]['payload'] if changes else value['policy']
-        mode = read_policy(self.store, workspace_id, workspace=value)['mode'].lower()
+        policy = read_policy(self.store, workspace_id, workspace=value)
         return {'id':workspace_id,**value,'revision':len(changes)+1,
-                'policy':{**settings, 'evolutionMode':mode},'sources':sources}
+                'revisionProfileBound':bool(policy['revisionProfileId']),
+                'policy':{**settings, 'evolutionMode':policy['mode'].lower()},'sources':sources}
 
     def _sources(self, workspace_id):
         sources = self.store.records('source', workspace_id=workspace_id, limit=100)
