@@ -1,0 +1,124 @@
+"""Explicit transports only. No provider payloads, URLs or headers in receipts."""
+from dataclasses import dataclass
+from http.client import HTTPException
+import json
+import math
+import os
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
+
+from .auditor import tokens
+from .managed import require
+
+
+class BudgetStop(Exception):
+    def __init__(self, spent=None):
+        self.spent = spent
+
+
+class Unverified(Exception):
+    pass
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+@dataclass(frozen=True)
+class Usage:
+    input: int
+    output: int
+    cache_read: int = 0
+    cache_creation: int = 0
+
+    def __post_init__(self):
+        require(all(type(n) is int and 0 <= n <= 2**31 for n in vars(self).values()))
+
+    @property
+    def uncached(self):
+        return self.input + self.output
+
+    @property
+    def total(self):
+        return self.uncached + self.cache_read + self.cache_creation
+
+
+def usage(kind, data):
+    if kind == "anthropic":
+        return Usage(data["input_tokens"], data["output_tokens"], data.get("cache_read_input_tokens", 0),
+                     data.get("cache_creation_input_tokens", 0))
+    detail = data.get("prompt_tokens_details") or {}
+    read, created = detail.get("cached_tokens", 0), detail.get("cache_write_tokens", 0)
+    require(type(data["prompt_tokens"]) is int)
+    return Usage(data["prompt_tokens"]-read-created, data["completion_tokens"], read, created)
+
+
+class Runner:
+    def __init__(self, kind, caps, *, base_url=None, model=None, timeout=30, micros_per_token=None, max_output=2048):
+        self.kind, self.caps = kind, caps
+        self.used = dict(calls=0, allTokens=0, uncachedTokens=0, costMicros=0, usageUnknown=False)
+        self.rate = 0
+        self.timeout, self.max_output = timeout, max_output
+        if kind != "mock":
+            require(kind in ("anthropic", "openai") and base_url and model and 0 < timeout <= 300
+                    and math.isfinite(timeout) and type(max_output) is int and 1 <= max_output <= 65536)
+            url = urlsplit(base_url)
+            local = url.hostname in ("localhost", "127.0.0.1", "::1")
+            require(url.hostname and not (url.username or url.password or url.fragment or url.query)
+                    and (url.scheme == "https" or local and url.scheme == "http"))
+            require(type(micros_per_token) is int and 0 <= micros_per_token <= 1000000
+                    and (local or micros_per_token > 0))
+            self.rate, self.model = micros_per_token, model
+            self.endpoint = base_url.rstrip("/") + ("/messages" if kind == "anthropic" else "/chat/completions")
+
+    def reserve(self, calls, count, *, spent=None):
+        if (self.used["calls"] + calls > self.caps["maxCalls"]
+                or self.used["allTokens"] + count > self.caps["maxTokens"]
+                or self.used["costMicros"] + self.rate * count > self.caps["maxCostMicros"]):
+            raise BudgetStop(spent)
+
+    def estimate(self, prompt):
+        return tokens(prompt) if self.kind == "mock" else len(prompt.encode()) + 64 + self.max_output
+
+    def call(self, prompt, simulate):
+        self.reserve(1, self.estimate(prompt))
+        self.used["calls"] += 1
+        try:
+            if self.kind == "mock":
+                text = simulate()
+                spent = Usage(tokens(prompt), tokens(text))
+            else:
+                text, spent = self._request(prompt)
+        except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError,
+                RecursionError, Unverified):
+            self.used["usageUnknown"] = True
+            raise Unverified from None
+        self.used["allTokens"] += spent.total
+        self.used["uncachedTokens"] += spent.uncached
+        self.used["costMicros"] += spent.total * self.rate
+        self.reserve(0, 0, spent=spent)
+        return text, spent
+
+    def _request(self, prompt):
+        anthropic = self.kind == "anthropic"
+        key = os.environ["ANTHROPIC_API_KEY" if anthropic else "OPENAI_API_KEY"]
+        require(key and key.isprintable() and key not in prompt)
+        headers = ({"x-api-key": key, "anthropic-version": "2023-06-01"} if anthropic
+                   else {"Authorization": "Bearer " + key})
+        body = {"model": self.model, "max_tokens": self.max_output,
+                "messages": [{"role": "user", "content": prompt}]}
+        req = Request(self.endpoint, json.dumps(body).encode(), {"Content-Type": "application/json", **headers})
+        with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=self.timeout) as reply:
+            raw = reply.read((4 << 20) + 1)
+            require(len(raw) <= 4 << 20)
+            data = json.loads(raw)
+        if anthropic:
+            require(data.get("stop_reason", "end_turn") == "end_turn")
+            text = data["content"][0]["text"]
+        else:
+            choice = data["choices"][0]
+            require(choice.get("finish_reason", "stop") == "stop")
+            text = choice["message"]["content"]
+        require(type(text) is str and text.strip() and key not in text)
+        return text, usage(self.kind, data["usage"])

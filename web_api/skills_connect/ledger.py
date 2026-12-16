@@ -94,6 +94,7 @@ def connect(roots, path=None, *, readonly=False, existing=False):
         if (db.execute("PRAGMA user_version").fetchone()[0] != 2 or
                 [r[0] for r in db.execute("SELECT version FROM schema_version")] != [2]):
             raise ValueError("incompatible ledger")
+        db.execute("PRAGMA recursive_triggers=ON")
         if readonly:
             db.execute("PRAGMA query_only=ON")
             db.execute("BEGIN")
@@ -147,7 +148,7 @@ def profiles(db, scope, profile=None):
         if profile is None or profile == row["profile"]:
             result.append({"profile": row["profile"], "enable": json.loads(row["enabled_json"]),
                            "disable": json.loads(row["disabled_json"])})
-    if profile and not result:
+    if profile is not None and not result:
         raise ValueError("unknown profile")
     return {"profiles": result, "applied": False}
 
@@ -157,7 +158,8 @@ def save_profile(db, scope, name, enable, disable):
     if not identifier(name) or set(enable) & set(disable) or not set(enable+disable) <= known:
         raise ValueError("invalid profile")
     with db:
-        db.execute("INSERT OR REPLACE INTO skill_profiles VALUES(?,?,?,?)",
+        db.execute("""INSERT INTO skill_profiles VALUES(?,?,?,?) ON CONFLICT(scope_id,profile)
+                   DO UPDATE SET enabled_json=excluded.enabled_json,disabled_json=excluded.disabled_json""",
                    (scope, name, json.dumps(sorted(set(enable))), json.dumps(sorted(set(disable)))))
     return profiles(db, scope, name)
 

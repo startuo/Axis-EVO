@@ -101,7 +101,7 @@ class IncompleteBundle(Exception):
     """An allowlisted reason code, never an OS exception containing host paths."""
 
 
-def manifest(folder):
+def manifest(folder, *, replacement=None):
     records, size, markdown = [], 0, b""
     pending = [folder]
     visited = 0
@@ -128,6 +128,8 @@ def manifest(folder):
             if len(data) != info.st_size or path.stat().st_mtime_ns != info.st_mtime_ns:
                 raise IncompleteBundle("FILE_CHANGED")
             if rel == "SKILL.md":
+                if replacement is not None:
+                    data = replacement
                 markdown = data
             records.append([rel, len(data), hashlib.sha256(data).hexdigest()])
     records.sort()

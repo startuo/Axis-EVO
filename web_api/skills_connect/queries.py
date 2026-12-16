@@ -26,6 +26,7 @@ def activity(db, scope, days):
 
 def report(db, scope, days=60):
     events = activity(db, scope, days)
+    verified = bound_evidence(db, scope)
     items = []
     for r in db.execute("""SELECT s.*,i.host_enabled FROM inventory i JOIN skill_snapshots s ON s.id=i.snapshot_id
                             WHERE i.scope_id=? ORDER BY s.name,s.skill_key""", (scope,)):
@@ -35,7 +36,7 @@ def report(db, scope, days=60):
         items.append({
             "name": r["name"], "skillKey": key, "sourceAlias": r["source_alias"], "scope": r["scope"],
             "host": r["host"], "hostEnabled": None if r["host_enabled"] is None else bool(r["host_enabled"]),
-             "class": r["category"], "bundleSha256": r["bundle_sha256"],
+            "class": r["category"], "bundleSha256": r["bundle_sha256"],
             "skillMdSha256": r["skill_md_sha256"], "snapshotId": r["id"], "capturedAt": r["captured_at"],
             "fileCount": r["file_count"], "companions": r["file_count"]-int(bool(r["skill_md_sha256"])),
             "totalBytes": r["total_bytes"], "metadataTokens": r["metadata_tokens"], "bodyTokens": r["body_tokens"],
@@ -44,7 +45,7 @@ def report(db, scope, days=60):
             "scaffoldingRatio": r["scaffolding_ratio"], "words": json.loads(r["keywords_json"]), "issues": issues,
             "activations": len(seen), "lastActive": seen[0]["observedAt"] if seen else None,
             "evidenceLevel": "E0_INSTALLED" if issues else "E2_OBSERVED_ACTIVE" if seen else "E1_DISCOVERED",
-            "higherEvidence": UNVERIFIED})
+            "higherEvidence": verified.get(key, UNVERIFIED)})
     coverage = dict(db.execute("""SELECT count(*) AS logFiles,coalesce(sum(dropped),0) AS skippedLines
                                   FROM session_cache WHERE scope_id=?""", (scope,)).fetchone())
     return audit(items, days, coverage)
@@ -56,7 +57,10 @@ def evidence(db, scope, skill, days=60):
         ON s.id=i.snapshot_id WHERE i.scope_id=? AND (s.skill_key=? OR s.name=?)""", (scope, skill, skill)).fetchall()
     if not found:
         raise ValueError("unknown skill")
-    return {"higherEvidence": UNVERIFIED, "events": [
+    verified = bound_evidence(db, scope)
+    per_key = {r[0]: verified.get(r[0], UNVERIFIED) for r in found}
+    return {"higherEvidence": {k: "RECORDED" if all(v[k] == "RECORDED" for v in per_key.values())
+                               else "UNVERIFIED" for k in UNVERIFIED}, "bySkill": per_key, "events": [
         dict(e, skillKey=r[0], sourceAlias=r[1]) for r in found for e in events[r[0]]]}
 
 
@@ -68,7 +72,7 @@ def versions(db, scope, skill):
         raise ValueError("unknown version")
     return [{"id": r["id"], "name": r["name"], "skillKey": r["skill_key"], "sourceAlias": r["source_alias"],
              "current": bool(r["current"]), "hostEnabled": None if r["host_enabled"] is None else bool(r["host_enabled"]),
-              "bundleSha256": r["bundle_sha256"], "skillMdSha256": r["skill_md_sha256"],
+             "bundleSha256": r["bundle_sha256"], "skillMdSha256": r["skill_md_sha256"],
              "bodySha256": r["body_sha256"], "bodyTokens": r["body_tokens"], "capturedAt": r["captured_at"],
              "issues": json.loads(r["issues_json"]), "files": json.loads(r["file_manifest_json"])} for r in rows]
 
@@ -91,3 +95,41 @@ def diff(db, scope, skill, a=None, b=None):
             "bodyTokenDelta": right["bodyTokens"]-left["bodyTokens"],
             "changes": [{"path": p, "change": "added" if p not in x else "removed" if p not in y else "modified"}
                         for p in sorted(x.keys() | y.keys()) if x.get(p) != y.get(p)]}
+
+
+def runs(db, scope, run_id=None, offset=0, limit=8):
+    condition = "r.scope_id=? AND (? IS NULL OR r.run_id=?)"
+    params = (scope, run_id, run_id)
+    count = db.execute("SELECT count(*) FROM evolution_runs r WHERE "+condition, params).fetchone()[0]
+    items = []
+    for row in db.execute(f"""SELECT r.*,(SELECT s.name FROM skill_snapshots s WHERE s.scope_id=r.scope_id
+        AND s.skill_key=r.skill_key AND s.bundle_sha256=r.base_bundle_sha256 LIMIT 1) AS name,c.candidate_id,c.candidate_bundle_sha256,c.staged_rel_path
+        FROM evolution_runs r LEFT JOIN evolution_candidates c USING(run_id)
+        WHERE {condition} ORDER BY r.created_at DESC LIMIT ? OFFSET ?""", (*params, limit, offset)):
+        evidence_counts = dict(db.execute("""SELECT evidence_level,count(*) FROM eval_executions
+            WHERE run_id=? GROUP BY evidence_level""", (row["run_id"],)))
+        n = sum(evidence_counts.values())
+        e3 = evidence_counts.get("E3_VERSION_BOUND", 0)
+        e5 = evidence_counts.get("E5_CONTROLLED_EVAL", 0)
+        items.append({"runId": row["run_id"], "name": row["name"], "skillKey": row["skill_key"], "track": row["track"],
+                      "runnerKind": row["runner_kind"], "status": row["status"], "dryRun": bool(row["dry_run"]),
+                      "gateVerdict": row["gate_verdict"], "createdAt": row["created_at"],
+                      "baseBundleSha256": row["base_bundle_sha256"], "candidateId": row["candidate_id"],
+                      "candidateBundleSha256": row["candidate_bundle_sha256"], "staged": bool(row["staged_rel_path"]),
+                      "budgetUsed": json.loads(row["budget_used_json"]), "metrics": json.loads(row["metrics_json"]),
+                      "evidence": {"E3": n, "E4": n-e3, "E5": e5, "unknown": e3}})
+    return {"items": items, "count": count, "nextOffset": offset+limit if offset+limit < count else None}
+
+
+def bound_evidence(db, scope):
+    levels = {}
+    for key, level in db.execute("""SELECT DISTINCT i.skill_key,e.evidence_level
+        FROM eval_executions e JOIN evolution_runs r USING(run_id)
+        JOIN inventory i ON i.skill_key=r.skill_key AND i.scope_id=r.scope_id
+        JOIN skill_snapshots s ON s.id=i.snapshot_id AND s.bundle_sha256=e.bound_bundle_sha256
+        WHERE r.scope_id=?""", (scope,)):
+        states = levels.setdefault(key, UNVERIFIED.copy())
+        for name in states:
+            if name <= level:
+                states[name] = "RECORDED"
+    return levels

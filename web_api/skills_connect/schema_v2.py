@@ -64,8 +64,8 @@ CREATE TABLE eval_executions(
  wall_ms INTEGER NOT NULL CHECK(wall_ms>=0), receipt_sha256 TEXT NOT NULL CHECK(length(receipt_sha256)=64),
  evidence_level TEXT NOT NULL CHECK(evidence_level IN {EVIDENCE}),
  CHECK(passed+unknown_flag<=1 AND (unknown_flag=1)=(evidence_level='E3_VERSION_BOUND')),
- CHECK((arm='NO_SKILL')=(bound_bundle_sha256 IS NULL) AND length(bound_bundle_sha256)=64 OR
-       (arm='NO_SKILL' AND bound_bundle_sha256 IS NULL)),
+ CHECK((arm='NO_SKILL')=(bound_bundle_sha256 IS NULL)),
+ CHECK(bound_bundle_sha256 IS NULL OR length(bound_bundle_sha256)=64),
  UNIQUE(run_id,case_id,arm), FOREIGN KEY(candidate_id,run_id) REFERENCES evolution_candidates(candidate_id,run_id));
 CREATE TABLE evolve_applies(
  apply_id TEXT PRIMARY KEY, candidate_id TEXT NOT NULL, skill_key TEXT NOT NULL,
@@ -100,8 +100,22 @@ def upgrade(db):
         db.execute("""CREATE TRIGGER decision BEFORE INSERT ON proposal_decisions
             WHEN (SELECT status FROM skill_proposals WHERE id=NEW.proposal_id)!='PENDING'
             BEGIN SELECT RAISE(ABORT,'already decided'); END""")
+        db.execute("""CREATE TRIGGER only_decision BEFORE UPDATE OF status ON skill_proposals
+            WHEN OLD.status!='PENDING' OR NOT EXISTS(SELECT 1 FROM proposal_decisions
+                 WHERE proposal_id=OLD.id AND decision=NEW.status)
+            BEGIN SELECT RAISE(ABORT,'missing approval'); END""")
         db.execute("""CREATE TRIGGER transition AFTER INSERT ON proposal_decisions
             BEGIN UPDATE skill_proposals SET status=NEW.decision WHERE id=NEW.proposal_id; END""")
+        db.execute("""CREATE TRIGGER approved_run BEFORE INSERT ON evolution_runs
+            WHEN NOT EXISTS(SELECT 1 FROM proposal_decisions
+                 WHERE proposal_id=NEW.proposal_id AND decision='APPROVED')
+            BEGIN SELECT RAISE(ABORT,'missing approval'); END""")
+        db.execute("""CREATE TRIGGER version_binding BEFORE INSERT ON eval_executions
+            WHEN NOT EXISTS(SELECT 1 FROM evolution_candidates c JOIN evolution_runs r USING(run_id)
+              WHERE c.candidate_id=NEW.candidate_id AND r.status='RUNNING' AND
+              NEW.bound_bundle_sha256 IS CASE NEW.arm WHEN 'BASELINE' THEN c.parent_bundle_sha256
+                WHEN 'CANDIDATE' THEN c.candidate_bundle_sha256 ELSE NULL END)
+            BEGIN SELECT RAISE(ABORT,'invalid binding'); END""")
         db.execute("""CREATE TRIGGER frozen_run BEFORE UPDATE ON evolution_runs WHEN OLD.status!='RUNNING'
             BEGIN SELECT RAISE(ABORT,'immutable'); END""")
         if db.execute("PRAGMA foreign_key_check").fetchone():
