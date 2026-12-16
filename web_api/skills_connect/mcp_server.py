@@ -3,8 +3,7 @@ import json
 import re
 import sqlite3
 
-from . import ledger, queries
-from .paths import identifier
+from . import ledger, profile_ops, queries
 
 FRAME = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -37,6 +36,10 @@ TOOLS = {entry["name"]: entry for entry in (
           "baseBundleSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
           "rationale": {"type": "string", "enum": list(ledger.REASONS)}},
          ("skillKey", "proposalType", "baseBundleSha256")),
+    tool("evolve_status", "Read isolated evaluation receipts, holdout metrics and budgets.",
+         {**PAGE, "runId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}),
+    tool("profile_plan", "Preview a named profile. Does not change host configuration.",
+         {**PAGE, "profile": TEXT}, ("profile",)),
     tool("profile", "List saved profiles or export one declarative diff.", {**PAGE, "profile": TEXT}),
 )}
 
@@ -59,7 +62,7 @@ def validate(name, args):
             raise ValueError
 
 
-def call(db, scope, name, args):
+def call(db, scope, name, args, roots=None):
     validate(name, args)
     params = dict(args)
     start = params.pop("offset", 0)
@@ -90,6 +93,12 @@ def call(db, scope, name, args):
             return page(queries.evidence(db, scope, **params), "events")
         case "propose":
             return ledger.propose(db, scope, **params)
+        case "evolve_status":
+            return queries.runs(db, scope, params.get("runId"), start, stop-start)
+        case "profile_plan":
+            if roots is None or scope != roots.scope_id:
+                raise ValueError
+            return page(profile_ops.plan(db, roots, params["profile"]), "diff")
         case "profile":
             return page(ledger.profiles(db, scope, **params), "profiles")
 
@@ -102,10 +111,16 @@ def error(code, message, identity=None):
     return {"jsonrpc": "2.0", "id": identity, "error": {"code": code, "message": message}}
 
 
-def dispatch(db, scope, req, ready):
+def valid_id(value):
+    return (re.fullmatch(r"[!-~]{1,128}", value) and not re.search(
+        r"(?i)(?<![a-z0-9])(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{6,}|bearer|(?:api[_-]?key|token|secret|password)[:=]"
+        r"|[a-z]:[\\/]|eyJ[\w-]+\.[\w-]+\.", value))
+
+
+def dispatch(db, scope, req, ready, roots=None):
     if (type(req) is not dict or req.get("jsonrpc") != "2.0" or type(req.get("method")) is not str
             or type(req.get("id")) not in (str, int, type(None)) or len(str(req.get("id"))) > 128
-            or isinstance(req.get("id"), str) and not identifier(req["id"])):
+            or isinstance(req.get("id"), str) and not valid_id(req["id"])):
         return error(-32600, "Invalid request")
     if "id" not in req:
         return None
@@ -115,7 +130,7 @@ def dispatch(db, scope, req, ready):
     if method == "initialize" and not ready:
         version = p.get("protocolVersion")
         result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
-                  "serverInfo": {"name": "axis-skills", "version": "1.0.0"},
+                  "serverInfo": {"name": "axis-skills", "version": "2.0.0"},
                   "capabilities": {"tools": {"listChanged": False}}}
     elif method == "ping":
         result = {}
@@ -125,8 +140,8 @@ def dispatch(db, scope, req, ready):
         result = {"tools": list(TOOLS.values())}
     elif method == "tools/call" and not p.keys()-{"name", "arguments", "_meta"}:
         try:
-            data = call(db, scope, p.get("name"), p.get("arguments", {}))
-        except (ValueError, sqlite3.Error):
+            data = call(db, scope, p.get("name"), p.get("arguments", {}), roots)
+        except (ValueError, OSError, sqlite3.Error):
             return error(-32602, "Invalid arguments, scope or snapshot", identity)
         result = {"structuredContent": data, "content": [{"type": "text", "text": encode(data)}], "isError": False}
     else:
@@ -134,7 +149,7 @@ def dispatch(db, scope, req, ready):
     return {"jsonrpc": "2.0", "id": identity, "result": result}
 
 
-def serve(db, scope, source, output):
+def serve(db, scope, source, output, *, roots=None):
     ready = False
     while raw := source.readline(FRAME+1):
         if len(raw) > FRAME:
@@ -144,7 +159,7 @@ def serve(db, scope, source, output):
         else:
             try:
                 req = json.loads(raw.decode("utf8"))
-                reply = dispatch(db, scope, req, ready)
+                reply = dispatch(db, scope, req, ready, roots)
                 if reply is None:
                     continue
                 if "result" in reply and req["method"] == "initialize":

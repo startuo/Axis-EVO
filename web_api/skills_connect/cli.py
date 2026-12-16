@@ -2,10 +2,12 @@
 import argparse
 import json
 from pathlib import Path
+import re
 import sqlite3
 import sys
 
-from . import ledger, mcp_server, queries
+from . import adoption, evolver, ledger, mcp_server, profile_ops, queries
+from .scanner import IncompleteBundle
 from .paths import Roots
 
 CONFIG = """[mcp_servers.axis_skills]
@@ -29,7 +31,7 @@ def parser():
     root = Parser(prog="axis-skills", allow_abbrev=False)
     common(root)
     commands = root.add_subparsers(dest="cmd", required=True)
-    for cmd in ("scan", "audit", "inspect", "diff", "profile", "mode", "codex-config", "mcp"):
+    for cmd in ("scan", "audit", "inspect", "diff", "profile", "proposal", "evolve", "mode", "codex-config", "mcp"):
         sub = commands.add_parser(cmd, allow_abbrev=False)
         common(sub)
         if cmd in ("audit", "inspect"):
@@ -43,10 +45,41 @@ def parser():
             actions = sub.add_subparsers(dest="action", required=True)
             actions.add_parser("list")
             actions.add_parser("export").add_argument("name")
+            actions.add_parser("plan").add_argument("name")
+            apply = actions.add_parser("apply", allow_abbrev=False)
+            apply.add_argument("name")
+            apply.add_argument("--approve-plan", required=True)
+            actions.add_parser("rollback").add_argument("identity")
             save = actions.add_parser("set")
             save.add_argument("name")
             for option in ("--enable", "--disable"):
                 save.add_argument(option, action="append", default=[])
+        if cmd == "proposal":
+            actions = sub.add_subparsers(dest="action", required=True)
+            actions.add_parser("list")
+            for action in ("approve", "reject"):
+                actions.add_parser(action).add_argument("id", type=int)
+        if cmd == "evolve":
+            actions = sub.add_subparsers(dest="action", required=True)
+            execute = actions.add_parser("run", allow_abbrev=False)
+            execute.add_argument("--proposal", type=int, required=True)
+            execute.add_argument("--suite", type=Path, required=True)
+            execute.add_argument("--runner", choices=("mock", "openai", "anthropic"), default="mock")
+            execute.add_argument("--candidate-file", type=Path)
+            execute.add_argument("--dry-run", action="store_true")
+            execute.add_argument("--base-url")
+            execute.add_argument("--model")
+            execute.add_argument("--timeout", type=float, default=30)
+            execute.add_argument("--micros-per-token", type=int)
+            execute.add_argument("--max-output", type=int, default=2048)
+            status = actions.add_parser("status")
+            status.add_argument("identity", nargs="?")
+            status.add_argument("--offset", type=int, default=0)
+            actions.add_parser("diff").add_argument("identity")
+            apply = actions.add_parser("apply", allow_abbrev=False)
+            apply.add_argument("identity")
+            apply.add_argument("--approve-sha256", required=True)
+            actions.add_parser("rollback").add_argument("identity")
         if cmd == "mode":
             actions = sub.add_subparsers(dest="action", required=True)
             actions.add_parser("get")
@@ -63,6 +96,10 @@ def summary(report):
     lines = [
         f"Codex · {report['days']} 天 | 目录 {s['total']} · 有效候选 {s['discovered']} · 备份 {s['backups']}",
         f"元数据 {s['metadataTokens']} Token · 正文 {s['bodyTokens']} Token",
+        f"活跃自定义 {s['activeCustomTotal']} 份 / {s['activeCustomMetadataTokens']} Token · "
+        f"停用 {s['hostDisabledCount']} 份 / {s['hostDisabledMetadataTokens']} Token · "
+        f"精选缓存 {s['catalogCuratedCount']} 份 / {s['catalogCuratedMetadataTokens']} Token",
+        f"启用范围内重复 {s['activeIdentical']} 组 · 分叉 {s['activeForks']} 组",
         f"重复 {s['identical']} 组 · 分叉 {s['forks']} 组 · 触发重叠 {s['overlaps']} 对",
         f"其中跨根目录重复 {s['crossRootIdentical']} 组 · 分叉 {s['crossRootForks']} 组",
         f"E2 {s['active']} · 未见信号 {s['zero']} · 高占用未见信号 {s['highContextZero']}",
@@ -90,7 +127,29 @@ def run(args, db, roots):
                      if args.skill in (i["name"], i["skillKey"])]}
         case "diff":
             return queries.diff(db, scope, args.skill, args.a, args.b)
+        case "proposal":
+            if args.action == "list":
+                return ledger.proposals(db, scope, pending=False)
+            return ledger.decide(db, scope, args.id, "APPROVED" if args.action == "approve" else "REJECTED")
+        case "evolve":
+            if args.action == "run":
+                return evolver.run(db, roots, args.proposal, args.suite, args.runner, args.candidate_file,
+                                   args.dry_run, base_url=args.base_url, model=args.model, timeout=args.timeout,
+                                   micros_per_token=args.micros_per_token, max_output=args.max_output)
+            if args.action == "status":
+                return queries.runs(db, scope, args.identity, args.offset)
+            if args.action == "diff":
+                return adoption.diff(db, scope, args.identity)
+            if args.action == "apply":
+                return adoption.apply(db, roots, args.identity, args.approve_sha256)
+            return adoption.rollback(db, roots, args.identity)
         case "profile":
+            if args.action == "plan":
+                return profile_ops.plan(db, roots, args.name)
+            if args.action == "apply":
+                return profile_ops.apply(db, roots, args.name, args.approve_plan)
+            if args.action == "rollback":
+                return profile_ops.rollback(db, roots, args.identity)
             if args.action == "set":
                 return ledger.save_profile(db, scope, args.name, args.enable, args.disable)
             return ledger.profiles(db, scope, getattr(args, "name", None))
@@ -99,7 +158,7 @@ def run(args, db, roots):
                 return ledger.set_mode(db, scope, {k: vars(args)[k] for k in ("mode", *ledger.CAPS)})
             return ledger.mode(db, scope)
         case "mcp":
-            mcp_server.serve(db, scope, sys.stdin.buffer, sys.stdout.buffer)
+            mcp_server.serve(db, scope, sys.stdin.buffer, sys.stdout.buffer, roots=roots)
 
 
 def main(argv=None):
@@ -110,13 +169,14 @@ def main(argv=None):
             return 0
         roots = Roots.local(*(getattr(args, k, None) for k in ("codex_home", "agents_home", "project")),
                             archived=getattr(args, "archived", False))
-        write = args.cmd in ("scan", "mcp") or getattr(args, "action", None) == "set"
+        write = args.cmd in ("scan", "mcp") or getattr(args, "action", None) in {
+            "set", "approve", "reject", "run", "apply", "rollback"}
         with ledger.connect(roots, getattr(args, "db", None), readonly=not write, existing=args.cmd == "mcp") as db:
             data = run(args, db, roots)
         if data is not None:
             text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
             sys.stdout.buffer.write((text+"\n").encode("utf8"))
         return 0
-    except (ValueError, OSError, sqlite3.Error):
+    except (ValueError, OSError, sqlite3.Error, IncompleteBundle, re.error):
         print("Axis Skills: invalid arguments, protected path or unavailable ledger. See --help.", file=sys.stderr)
         return 1
