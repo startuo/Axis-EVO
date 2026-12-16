@@ -21,6 +21,7 @@ class RuntimeServer(WorkbenchServer):
         self.runtime = runtime
         self.credential_manager = credential_manager
         self.desktop_updater = desktop_updater
+        self.dispatch = None
         self.sessions = sessions or RuntimeSessions()
         self._read_slots = threading.BoundedSemaphore(8)
         self._write_slots = threading.BoundedSemaphore(4)
@@ -72,6 +73,8 @@ class RuntimeServer(WorkbenchServer):
 
     def server_close(self):
         try:
+            if self.dispatch:
+                self.dispatch.close()
             if hasattr(self, 'agent'):
                 self.agent.close()
             with self._legacy_lock:
@@ -300,7 +303,33 @@ class RuntimeHandler(WorkbenchHandler):
         self.end_headers()
         self.wfile.write(result.data)
 
+    def _dispatch(self):
+        self.close_connection = True
+        self._body_consumed = False
+        try:
+            path, query = self._request_boundary()
+            query_fields(query, set())
+            bridge = self.server.dispatch
+            if not bridge or self.headers["Host"] != self.server.origin[7:]:
+                raise ApiError("ROUTE_NOT_FOUND", "Desktop only.", 404)
+            bridge.authenticate(self.client_address[0], self.headers)
+            if self.server.desktop_updater and self.server.desktop_updater.pending:
+                raise ApiError("UPDATER_APPLY_PENDING", "Desktop restarting.", 409)
+            body = self._body() if self.command == "POST" else None
+            data = bridge.route(self.command, path, body)
+            self._json(202 if self.command == "POST" else 200, data)
+        except ApiError as error:
+            if self.command == "POST":
+                self._drain_rejected_body()
+            self._json(error.status, {"error":{"code":error.code}})
+        except (BrokenPipeError, ConnectionResetError, socket.timeout):
+            self.close_connection = True
+        except Exception:
+            self._json(500, {"error":{"code":"DISPATCH_UNAVAILABLE"}})
+
     def do_GET(self):
+        if self.path.startswith('/api/dispatch/'):
+            return self._dispatch()
         if not self.path.startswith(('/api/runtime/', '/api/agent/', '/api/skills-connect/')):
             return super().do_GET()
         try:
@@ -327,6 +356,8 @@ class RuntimeHandler(WorkbenchHandler):
         self._write_request(put=True)
 
     def do_POST(self):
+        if self.path.startswith('/api/dispatch/'):
+            return self._dispatch()
         self._write_request()
 
     def _write_request(self, *, put=False):
@@ -340,6 +371,10 @@ class RuntimeHandler(WorkbenchHandler):
             connect_mode = put and path == '/api/skills-connect/mode'
             if not connect_mode and not path.startswith("/api/runtime/") and agent is None:
                 return self._unsupported_method()
+            if agent and agent[-1] == 'dispatch-decision':
+                if not self.server.dispatch:
+                    raise ApiError('ROUTE_NOT_FOUND', 'Desktop only.', 404)
+                self.server.dispatch.require_reviewer(self.headers)
             global_instructions = agent == ['instructions','global']
             workspace_instructions = bool(agent and len(agent) == 3 and agent[0] == 'workspaces'
                                           and agent[2] == 'instructions')

@@ -24,6 +24,10 @@ def handle(path, body=None):
                 return ledger.proposals(db, scope)
             if path == "/api/skills-connect/codex/audit":
                 result = queries.report(db, scope)
+                enabled = {i["skillKey"] for i in result["items"]
+                           if i["class"] != "curated" and i["hostEnabled"] is not False}
+                result["summary"]["activeOverlaps"] = sum(
+                    enabled.issuperset(pair["keys"]) for pair in result["conflicts"])
                 return {k: result[k] for k in ("days", "summary", "coverage", "notice", "duplicates",
                                                 "conflicts", "zombies", "top15")}
     except ValueError:

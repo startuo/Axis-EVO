@@ -4,6 +4,7 @@ python -m examples.agent_workspace --data-dir <absolute-local-directory>
 Provider enrollment and workspace grants then happen in the ordinary UI.
 """
 import argparse
+import os
 from pathlib import Path
 import socket
 import sys
@@ -71,6 +72,9 @@ def serve(data_dir, network_config, port, web_root, *, open_browser=False, deskt
             web_root=web_root,bound_socket=bound,credential_manager=credentials,desktop_updater=desktop_updater)
         bound=None
         if desktop:
+            from web_api.dispatch_bridge import DispatchBridge
+            server.dispatch = DispatchBridge(config.data_dir.parent, server.origin, server.agent,
+                                             os.environ.pop('AXIS_SIDEBAR_REVIEWER', None))
             print('AXIS_STAGE RUNTIME', flush=True)
             def stop_on_host_exit():
                 # The launcher alone owns the write end. Closing it also

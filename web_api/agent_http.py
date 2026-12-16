@@ -115,6 +115,9 @@ def read(service,tail,raw_query=''):
     if len(tail)>=3 and tail[0]=='workspaces':
         wid=tail[1]
         workspace=service.workspaces.get(wid)
+        if tail[2:] == ['companion']:
+            from .dispatch_bridge import companion_tasks
+            return companion_tasks(service, wid)
         if tail[2:] == ['instructions']:
             return service.instructions.read(wid)
         if tail[2:] == ['skills','audit']:
@@ -205,6 +208,8 @@ def mutate(service,tail,body):
     if len(tail)>=3 and tail[0]=='workspaces':
         wid=tail[1]
         workspace=service.workspaces.get(wid)
+        if len(tail) == 5 and tail[2] == 'turns' and tail[4] == 'dispatch-decision':
+            return service.approvals.decide(service, wid, tail[3], body)
         if tail[2] == 'memory':
             if workspace.get('internalEvaluation'):
                 raise ApiError('AGENT_RECORD_MISSING','工程记录不存在。',404)

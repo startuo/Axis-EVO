@@ -15,6 +15,7 @@ import time
 from uuid import uuid4
 
 from axis_evo.planning_adapter import PlanningTransportError
+from .dispatch_approval import DispatchApprovals
 from .agent_store import AgentStore, canonical, digest, identity
 from .agent_workspace import AgentWorkspaces, bounded_text, fail
 from .agent_tools import AgentTools
@@ -95,6 +96,7 @@ class AgentService:
         self.workspaces=AgentWorkspaces(self.store,runtime.providers)
         self.instructions=AgentInstructions(runtime.config.data_dir,self.workspaces)
         self._lock=threading.RLock()
+        self.approvals = DispatchApprovals(self._lock)
         self._pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix='axis-agent')
         self._closed=False
         self._active={}
@@ -445,6 +447,7 @@ class AgentService:
         # with no reason, or COMPLETED without its final answer.
         status=terminal.get('status') or ('RUNNING' if any(e['kind']=='started' for e in events) else 'QUEUED')
         return {'id':tid,'workspaceId':row['workspaceId'],'conversationId':row['parentId'],
+            **row['payload'].get('dispatch', {}),
             'prompt':row['payload']['prompt'],'profile':row['payload']['profile'],
             'command':row['payload'].get('command'),
             'images':row['payload'].get('images', []),
@@ -462,7 +465,7 @@ class AgentService:
             'feedback':[{'id':f['id'],'rating':'positive' if f['payload']['evaluation']=='MET_EXPECTATIONS' else 'negative',
                 'comment':f['payload']['comment'],'evidence':f['payload']} for f in self.store.records('agent_feedback',workspace_id=row['workspaceId'],parent_id=tid)]}
 
-    def submit(self,body,*,evaluation=None,forced_skill=None,inline=False,context_messages=None):
+    def submit(self,body,*,evaluation=None,forced_skill=None,inline=False,context_messages=None,dispatch=None):
         required={'workspaceId','requestId','prompt','profileId','profileRevision'}
         if type(body) is not dict or not required<=body.keys()<=required|{
                 'conversationId','browserBindingId','continueFrom','attachments','taskContract','sideChat'}:
@@ -473,6 +476,8 @@ class AgentService:
         tid='turn_'+request
         prompt=bounded_text(body['prompt'],12000)
         command=turn_command(prompt)
+        if dispatch and command:
+            fail('DISPATCH_COMMAND_DENIED', '委派只接受普通办公任务。', 403)
         side_chat=body.get('sideChat',False)
         if type(side_chat) is not bool:
             fail('AGENT_REQUEST_INVALID','副会话类型无效。')
@@ -556,14 +561,14 @@ class AgentService:
             if not cid:
                 frozen = {} if evaluation else self.instructions.freeze(wid)
                 conversation = self.store.append('conversation', {
-                    'title':prompt[:80], **({'sideChat':True} if side_chat else {}), **frozen}, wid)
+                    'title':(dispatch or {}).get('title',prompt[:80]), **({'sideChat':True} if side_chat else {}), **frozen}, wid)
                 cid = conversation['id']
             history=context_messages if context_messages is not None else self._history_messages(cid, profile=profile)
             if command == 'compact' and not history:
                 fail('AGENT_COMPACT_REQUIRES_HISTORY', '当前会话尚无可整理的历史记录。', 409)
             continuation=continuation_context(self, continued) if continued and context_messages is None else []
             with store_images(self.store.directory,checked_images) as images:
-                turn=self.store.append('turn',{'prompt':prompt, **({'command':command} if command else {}),
+                turn=self.store.append('turn',{'prompt':prompt, **({'dispatch':dispatch} if dispatch else {}), **({'command':command} if command else {}),
                     **({'sideChat':True} if side_chat else {}),
                     **({'images':images} if images else {}),
                     'profile':profile,'workspaceRevision':workspace['revision'],
@@ -576,6 +581,8 @@ class AgentService:
             self._active[tid]=turn
             if not inline:
                 self._pool.submit(self._run,turn)
+        if dispatch:
+            return turn
         if inline:
             self._run(turn)
         return self.conversation(cid)
@@ -733,6 +740,8 @@ class AgentService:
                     'Host task contract. Only the host verifies delivery; use the fixed check names as evidence requirements.\n'
                     + canonical(contract)})
             catalog=self.tools.catalog()
+            if turn['payload'].get('dispatch'):
+                catalog = [tool for tool in catalog if tool['function']['name'] not in ('run_command','browser_read','browser_snapshot')]
             workspace = self.workspaces.get(wid)
             enabled = not side_chat and memory_enabled(workspace,evaluation)
             if side_chat:
@@ -887,6 +896,18 @@ class AgentService:
                     name=call['function']['name']
                     browser_context |= name in ('browser_read', 'browser_snapshot')
                     args=strict_json(call['function']['arguments'],40*1024)
+                    if turn['payload'].get('dispatch'):
+                        if name in ('run_command', 'browser_read', 'browser_snapshot'):
+                            fail('DISPATCH_TOOL_DENIED', '委派不允许执行命令或访问浏览器。', 403)
+                        if name in MUTATIONS:
+                            # Never hold the execution lock or commit a write intent while waiting.
+                            self.tools.validate(name,args)
+                            self.workspaces.resolver(wid,write=True)
+                            self.approvals.wait(self, turn, name, mutation_paths(name,args),
+                                                digest({'tool':name,'arguments':args}))
+                            if time.monotonic() >= deadline:
+                                self._finish(turn,'LIMIT_REACHED','TURN_DEADLINE')
+                                return
                     result=self._call(turn,call['id'],name,args)
                     messages.append(tool_result_message(call['id'], result))
                     if result['status']=='UNKNOWN':
