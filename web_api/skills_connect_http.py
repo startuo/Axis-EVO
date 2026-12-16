@@ -18,6 +18,8 @@ def handle(path, body=None):
                     raise ValueError
                 current = ledger.mode(db, scope)
                 return ledger.set_mode(db, scope, {**body, **{k: current[k] for k in ledger.CAPS}})
+            if path == "/api/skills-connect/evolve/runs" and body is None:
+                return queries.runs(db, scope, limit=5)
             if path == "/api/skills-connect/proposals":
                 return ledger.proposals(db, scope)
             if path == "/api/skills-connect/codex/audit":

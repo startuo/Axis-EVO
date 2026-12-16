@@ -253,9 +253,18 @@
 .cx-grid { grid-template-columns: repeat(auto-fit, minmax(40%, 1fr)); }
 .cx dl div, .cx-list { padding: 16px; border: 1px solid var(--border-subtle); background: var(--bg-elevated); border-radius: var(--radius-card); min-width: 0; }
 .cx dd { font-weight: 600; font-size: 24px; margin: 6px 0 0; font-variant-numeric: tabular-nums; }
-.cx dl div:last-child dd { color: var(--accent-brand); }
+.cx dl div:first-child dd { color: var(--accent-brand); }
 .cx h3 { font-size: var(--fs-ui); margin-bottom: 8px; }
 .cx ul { list-style: none; margin: 0; padding: 0 6px 0 0; max-height: 168px; overflow-y: auto; }
 .cx li { padding: 9px 0; border-top: 1px solid var(--border-subtle); overflow-wrap: anywhere; }
-.cx small { text-align: right; }
+.cx li small { text-align: right; }
+.cx-runs { margin-bottom: 12px; }
+.cx-runs article {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 185px), 1fr));
+  gap: 12px; padding: 12px 0; border-top: 1px solid var(--border-subtle);
+  line-height: 1.55; overflow-wrap: anywhere; font-variant-numeric: tabular-nums;
+}
+.cx-runs small { display: block; text-align: left; }
+.cx-runs code { font-size: var(--fs-label); }
+.cx-runs p:last-child { margin-bottom: 0; }
 @media (max-width: 950px) { .cx-grid { grid-template-columns: 1fr; } .sk-tabs { flex-wrap: wrap; } }

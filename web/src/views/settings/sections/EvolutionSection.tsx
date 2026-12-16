@@ -92,8 +92,8 @@ export function EvolutionSection({ settings, refreshSettings, request, pythonWor
 const CONNECT_MODES = [
   ['AUDIT_ONLY', '只读体检', '检查目录、版本与会话信号，保留人工决策。'],
   ['STRICT_GATE', '严格门控', '只接收待审提案。不会自动应用或改写文件。'],
-  ['EVOLVE_SKILL', '技能演化 · 预留', '保存策略意向。沙盒验证和模型调用尚未启用。'],
-  ['META_RSI', '元技能优化 · 预留', '保存策略意向。递归优化尚未启用。'],
+  ['EVOLVE_SKILL', '受控隔离演化', '需配置预算并通过 CLI 审批执行。候选通过对照后仍需单独确认采用。'],
+  ['META_RSI', '元技能优化 · 预留', 'Phase 3 预留，当前不执行递归优化。'],
 ];
 
 function CodexMode({ request }: Pick<EvolutionSectionProps, 'request'>) {
@@ -121,7 +121,7 @@ function CodexMode({ request }: Pick<EvolutionSectionProps, 'request'>) {
   }
   return <div className="set-card">
     <strong>Codex 技能策略</strong>
-    <p className="set-policy-desc">仅保存本机档位，所有档位均不调用模型。与上方工作区策略独立，关闭和观察对应只读边界，自动对应门控边界。</p>
+    <p className="set-policy-desc">切换档位只保存本机设置。关闭和观察对应只读体检，自动对应严格门控。两套设置独立生效。</p>
     <div className="set-policy-grid cx-modes" role="group" aria-label="Codex 技能策略">
       {CONNECT_MODES.map(([id, label, description]) => <button key={id} type="button"
         className={'set-policy-card' + (id === mode ? ' selected' : '')} aria-pressed={id === mode}

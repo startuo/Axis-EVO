@@ -394,6 +394,8 @@ export class HttpAxisClient implements AxisClient {
       }
       case 'codex.audit':
         return this.get('/api/skills-connect/codex/audit');
+      case 'codex.runs':
+        return this.get('/api/skills-connect/evolve/runs');
       case 'codex.proposals':
         return this.get('/api/skills-connect/proposals');
       case 'codex.mode':
