@@ -23,6 +23,15 @@ const bridge: AxisDesktopBridge = {
   platform: process.platform,
   version: __AXIS_VERSION__,
   initialAppearance: ipcRenderer.sendSync('axis:theme:initial'),
+  getWindowMode: () => ipcRenderer.invoke('axis:mode:get'),
+  setWindowMode: mode => ipcRenderer.invoke('axis:mode:set', mode),
+  getAlwaysOnTop: () => ipcRenderer.invoke('axis:pin:get'),
+  setAlwaysOnTop: pinned => ipcRenderer.invoke('axis:pin:set', pinned),
+  onWindowModeChange(listener) {
+    const handler = (_: Electron.IpcRendererEvent, ...args: Parameters<typeof listener>) => listener(...args);
+    ipcRenderer.on('axis:mode:change', handler);
+    return () => { ipcRenderer.removeListener('axis:mode:change', handler); };
+  },
   notifyTheme(payload) {
     ipcRenderer.send('axis:theme:sync', payload);
   },

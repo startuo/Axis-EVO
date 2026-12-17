@@ -1,14 +1,15 @@
+import { randomBytes } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, screen, shell, Tray, type IpcMainEvent } from 'electron';
+import { app, BrowserWindow, dialog, globalShortcut, ipcMain, Menu, nativeImage, screen, shell, Tray, type IpcMainInvokeEvent, type IpcMainEvent } from 'electron';
 import {
   DEFAULT_APPEARANCE, resolveActivePrismPalette, sanitizeAppearance,
   type AppearancePreference, type PrismPalette, type ResolvedTheme,
 } from '../../../web/src/protocol/appearance';
-import type { FrameColors, ThemeSyncPayload } from '../../../web/src/protocol/desktop';
+import type { FrameColors, ThemeSyncPayload, WindowMode } from '../../../web/src/protocol/desktop';
 
 declare const __AXIS_VERSION__: string;
 
@@ -21,6 +22,10 @@ interface PersistedWindowState extends AppearancePreference {
   width: number;
   height: number;
   maximized: boolean;
+  windowMode: WindowMode;
+  sidebarWidth: number;
+  sidebarAlwaysOnTop: boolean;
+  sidebarEdge: 'left' | 'right';
   minimizeToTray: boolean;
   closeToTray: boolean;
   theme: ResolvedTheme;
@@ -31,6 +36,10 @@ const DEFAULT_STATE: PersistedWindowState = {
   width: 1360,
   height: 860,
   maximized: false,
+  windowMode: 'workbench',
+  sidebarWidth: 420,
+  sidebarAlwaysOnTop: true,
+  sidebarEdge: 'right',
   minimizeToTray: false,
   closeToTray: false,
   ...DEFAULT_APPEARANCE,
@@ -54,6 +63,10 @@ let saveStateTimer: ReturnType<typeof setTimeout> | null = null;
 let activeRepoRoot = '';
 let activeStateDir = '';
 let handlingRuntimeCrash = false;
+let refreshTray = () => {};
+let reviewer = '';
+const shortcut = 'CommandOrControl+Alt+A';
+const clampWidth = (width: number) => Math.max(360, Math.min(560, Math.round(width)));
 
 function resolveRepoRoot(): string {
   const resourcesRoot = join(process.resourcesPath, 'app-backend');
@@ -123,6 +136,10 @@ function loadWindowState(filePath: string): PersistedWindowState {
       ...DEFAULT_STATE,
       ...parsed,
       ...windowAppearance(parsed),
+      windowMode: parsed.windowMode === 'sidebar' ? 'sidebar' : 'workbench',
+      sidebarWidth: Number.isFinite(parsed.sidebarWidth) ? clampWidth(parsed.sidebarWidth!) : 420,
+      sidebarAlwaysOnTop: parsed.sidebarAlwaysOnTop !== false,
+      sidebarEdge: parsed.sidebarEdge === 'left' ? 'left' : 'right',
       width: typeof parsed.width === 'number' && parsed.width >= 900 ? parsed.width : DEFAULT_STATE.width,
       height: typeof parsed.height === 'number' && parsed.height >= 600 ? parsed.height : DEFAULT_STATE.height,
     };
@@ -134,8 +151,10 @@ function loadWindowState(filePath: string): PersistedWindowState {
 function sanitizeWindowBounds(state: PersistedWindowState): { x?: number; y?: number; width: number; height: number } {
   const displays = screen.getAllDisplays();
   const primary = screen.getPrimaryDisplay().workArea;
-  const maxW = Math.max(920, primary.width);
-  const maxH = Math.max(600, primary.height);
+  const area = Number.isFinite(state.x) && Number.isFinite(state.y)
+    ? screen.getDisplayMatching({ x: state.x!, y: state.y!, width: state.width, height: state.height }).workArea : primary;
+  const maxW = Math.max(920, area.width);
+  const maxH = Math.max(600, area.height);
   const width = Math.min(Math.max(920, state.width), maxW);
   const height = Math.min(Math.max(600, state.height), maxH);
 
@@ -162,7 +181,7 @@ function saveWindowState(): void {
   }
   if (!stateFilePath) return;
   try {
-    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized()) {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized() && windowState.windowMode === 'workbench') {
       windowState.maximized = mainWindow.isMaximized();
       const bounds = windowState.maximized ? mainWindow.getNormalBounds() : mainWindow.getBounds();
       windowState.x = bounds.x;
@@ -177,10 +196,117 @@ function saveWindowState(): void {
   }
 }
 
+// At fractional Windows scaling the DIP round-trip can grow a window by one
+// pixel on every restore. Compensate the measured error once, never in a loop.
+function place(win: BrowserWindow, box: Electron.Rectangle, sidebar = false) {
+  win.setBounds(box);
+  const actual = sidebar ? win.getContentBounds() : win.getBounds();
+  const corrected = { ...box };
+  let adjust = false;
+  for (const key of ['x', 'y', 'width', 'height'] as const) {
+    const delta = box[key] - actual[key];
+    if (Math.abs(delta) === 1) {
+      corrected[key] += delta;
+      adjust = true;
+    }
+  }
+  if (adjust) win.setBounds(corrected);
+}
+
+function dock(win: BrowserWindow, area = screen.getDisplayMatching(win.getBounds()).workArea) {
+  const width = windowState.sidebarWidth;
+  const x = windowState.sidebarEdge === 'left' ? area.x : area.x + area.width - width;
+  // The native left resize frame can add two DIP to the outer rectangle on Windows.
+  const box = win.getContentBounds();
+  if (box.x !== x || box.y !== area.y || box.width !== width || box.height !== area.height) {
+    place(win, { x, y: area.y, width, height: area.height }, true);
+  }
+}
+
+function syncMode(win: BrowserWindow) {
+  const { windowMode, sidebarAlwaysOnTop } = windowState;
+  win.setAlwaysOnTop(windowMode === 'sidebar' && sidebarAlwaysOnTop, 'floating');
+  win.webContents.send('axis:mode:change', windowMode, sidebarAlwaysOnTop);
+  refreshTray();
+  saveWindowState();
+}
+
+function switchMode(win: BrowserWindow, mode: WindowMode, initial = false) {
+  if (win.isMinimized()) win.restore();
+  if (!initial && windowState.windowMode === mode) return;
+  if (!initial) saveWindowState();
+  const area = screen.getDisplayMatching(win.getBounds()).workArea;
+  if (mode === 'sidebar') {
+    if (win.isMaximized()) win.unmaximize();
+    win.setMaximizable(false);
+    win.setMinimumSize(360, 240);
+    windowState.windowMode = mode;
+    dock(win, area);
+  } else {
+    windowState.windowMode = mode;
+    win.setMaximizable(true);
+    win.setMinimumSize(920, 600);
+    const normal = sanitizeWindowBounds(windowState);
+    if (normal.x !== undefined && normal.y !== undefined) {
+      place(win, { ...normal, x: normal.x, y: normal.y });
+    } else {
+      win.setBounds(normal);
+      win.center();
+    }
+    if (windowState.maximized) win.maximize();
+  }
+  syncMode(win);
+}
+
+function setupCompanion(win: BrowserWindow) {
+  if (windowState.windowMode === 'sidebar') switchMode(win, 'sidebar', true);
+  // Proof is private to the main process and this runtime. Never hand it to preload.
+  win.webContents.session.webRequest.onBeforeSendHeaders((details, done) => {
+    if (reviewer && windowState.windowMode === 'sidebar' && details.method === 'POST'
+        && details.webContentsId === win.webContents.id && details.frame === win.webContents.mainFrame
+        && isAllowedLocalUrl(details.url) && isAllowedLocalUrl(details.frame.url)
+        && /^\/api\/runtime\/agent\/workspaces\/workspace_[a-f0-9]{32}\/turns\/turn_[a-f0-9]{32}\/dispatch-decision$/.test(new URL(details.url).pathname)) {
+      details.requestHeaders['X-Axis-Reviewer'] = reviewer;
+    }
+    done({ requestHeaders: details.requestHeaders });
+  });
+  const refit = () => {
+    if (!win.isDestroyed() && !win.isMinimized() && windowState.windowMode === 'sidebar') dock(win);
+  };
+  screen.on('display-metrics-changed', refit);
+  screen.on('display-removed', refit);
+  win.on('closed', () => {
+    screen.off('display-metrics-changed', refit);
+    screen.off('display-removed', refit);
+  });
+  win.on('resize', () => {
+    if (windowState.windowMode === 'sidebar' && !win.isMinimized()) {
+      windowState.sidebarWidth = clampWidth(win.getContentBounds().width);
+    }
+    scheduleSaveWindowState();
+  });
+  win.on('move', scheduleSaveWindowState);
+  try {
+    globalShortcut.register(shortcut, () => {
+      if (windowState.windowMode === 'sidebar' && win.isVisible() && win.isFocused()) {
+        win.webContents.send('axis:lock-thesis');
+        win.hide();
+      } else {
+        switchMode(win, 'sidebar');
+        win.show();
+        win.focus();
+      }
+    });
+  } catch { /* Reserved shortcuts leave the tray and title bar available. */ }
+}
+
 function scheduleSaveWindowState(): void {
   if (saveStateTimer) clearTimeout(saveStateTimer);
   saveStateTimer = setTimeout(() => {
     saveStateTimer = null;
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isMinimized() && windowState.windowMode === 'sidebar') {
+      dock(mainWindow);
+    }
     saveWindowState();
   }, 260);
 }
@@ -308,7 +434,7 @@ function revealMainWindow(): void {
   const win = mainWindow;
   setTimeout(() => {
     if (win && !win.isDestroyed()) {
-      if (windowState.maximized) {
+      if (windowState.windowMode === 'workbench' && windowState.maximized) {
         win.maximize();
       }
       win.show();
@@ -348,8 +474,10 @@ function startPythonRuntime(repoRoot: string, stateDir: string): Promise<string>
 
     const pyPaths = [join(repoRoot, 'src'), repoRoot];
     if (process.env.PYTHONPATH) pyPaths.push(process.env.PYTHONPATH);
+    reviewer = randomBytes(32).toString('hex');
     const env: NodeJS.ProcessEnv = {
       ...process.env,
+      AXIS_SIDEBAR_REVIEWER: reviewer,
       PYTHONUNBUFFERED: '1',
       PYTHONUTF8: '1',
       PYTHONPATH: pyPaths.join(delimiter),
@@ -450,10 +578,13 @@ async function handleUnexpectedRuntimeExit(code: number | null, stderrTail: stri
   }
 }
 
-function stopPythonRuntime(): void {
+function stopPythonRuntime(event: Electron.Event): void {
   const proc = runtimeProc;
   runtimeProc = null;
-  if (!proc || proc.killed) return;
+  if (!proc || proc.killed || proc.exitCode !== null) return;
+  // Keep Electron alive until the runtime has revoked the capability on disk.
+  event.preventDefault();
+  proc.once('exit', () => app.quit());
   try {
     // 关闭 stdin 写端触发 examples/agent_workspace.py 的 stop_on_host_exit 优雅停机
     proc.stdin?.end();
@@ -473,12 +604,27 @@ function setupTray(win: BrowserWindow, repoRoot: string): void {
   const buildMenu = () =>
     Menu.buildFromTemplate([
       {
-        label: '打开 Axis-Evo 工作台',
+        label: '打开 Axis-Evo',
         click: () => {
           win.show();
           if (win.isMinimized()) win.restore();
           win.focus();
         },
+      },
+      { type: 'separator' },
+      {
+        label: windowState.windowMode === 'sidebar' ? '切换到完整工作台' : '切换到侧边栏模式',
+        click: () => {
+          switchMode(win, windowState.windowMode === 'sidebar' ? 'workbench' : 'sidebar');
+          win.show();
+          win.focus();
+        },
+      },
+      {
+        label: '侧边栏置顶',
+        type: 'checkbox',
+        checked: windowState.sidebarAlwaysOnTop,
+        click: item => { windowState.sidebarAlwaysOnTop = item.checked; syncMode(win); },
       },
       { type: 'separator' },
       {
@@ -518,7 +664,8 @@ function setupTray(win: BrowserWindow, repoRoot: string): void {
     if (img.isEmpty()) return;
     tray = new Tray(img);
     tray.setToolTip('Axis-Evo');
-    tray.setContextMenu(buildMenu());
+    refreshTray = () => tray?.setContextMenu(buildMenu());
+    refreshTray();
     tray.on('double-click', () => {
       win.show();
       if (win.isMinimized()) win.restore();
@@ -645,8 +792,7 @@ async function bootstrap(): Promise<void> {
     }
   });
 
-  win.on('resize', () => scheduleSaveWindowState());
-  win.on('move', () => scheduleSaveWindowState());
+  setupCompanion(win);
 
   win.on('close', (event) => {
     saveWindowState();
@@ -683,13 +829,23 @@ async function bootstrap(): Promise<void> {
   }
 }
 
-function isWorkbenchFrame(event: IpcMainEvent): boolean {
+function isWorkbenchFrame(event: IpcMainEvent | IpcMainInvokeEvent): boolean {
   if (!mainWindow || mainWindow.isDestroyed()) return false;
   const frame = event.senderFrame;
   return !!frame && event.sender === mainWindow.webContents && frame === event.sender.mainFrame && isAllowedLocalUrl(frame.url);
 }
 
 function registerIpc(): void {
+  ipcMain.handle('axis:mode:get', event => isWorkbenchFrame(event) ? windowState.windowMode : undefined);
+  ipcMain.handle('axis:pin:get', event => isWorkbenchFrame(event) ? windowState.sidebarAlwaysOnTop : undefined);
+  ipcMain.handle('axis:mode:set', (event, mode) => {
+    if (isWorkbenchFrame(event) && (mode === 'sidebar' || mode === 'workbench')) switchMode(mainWindow!, mode);
+  });
+  ipcMain.handle('axis:pin:set', (event, pinned) => {
+    if (!isWorkbenchFrame(event) || typeof pinned !== 'boolean') return;
+    windowState.sidebarAlwaysOnTop = pinned;
+    syncMode(mainWindow!);
+  });
   // A runtime restart navigates the same window to a new origin. Preload needs the
   // current in-memory preferences before the first synchronous head script runs.
   ipcMain.on('axis:theme:initial', event => {
@@ -752,11 +908,12 @@ if (!gotLock && !process.env.AXIS_ALLOW_MULTI_INSTANCE) {
     }
   });
 
-  app.on('before-quit', () => {
+  app.on('before-quit', event => {
     isQuitting = true;
     saveWindowState();
+    globalShortcut.unregister(shortcut);
     tray?.destroy();
     tray = null;
-    stopPythonRuntime();
+    stopPythonRuntime(event);
   });
 }
