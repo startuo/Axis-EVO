@@ -15,42 +15,91 @@ export type Audit = {
 export type Queue = { items: { skillKey: string; proposalType: string; id: number }[] };
 
 type Result = { passed: number; count: number; allTokens: number; uncachedTokens: number };
+type Candidate = {
+  candidateId: string; strategy: string; selected: boolean; verdict: string;
+  train: Result | null; lint: string[];
+};
 export type Evaluation = {
   runId: string; name: string; track: string; runnerKind: string; dryRun: boolean;
   gateVerdict: string | null; status: string; evidence: { E3: number; E4: number; E5: number; unknown: number };
-  metrics: { HOLDOUT?: Record<'NO_SKILL' | 'BASELINE' | 'CANDIDATE', Result> };
+  metrics: { TRAIN?: { BASELINE?: Result }; HOLDOUT?: Record<'NO_SKILL' | 'BASELINE' | 'CANDIDATE', Result> };
+  diagnostics: Record<string, number>; candidates: Candidate[];
+  budgetUsed: { calls: number; usageUnknown: boolean };
+};
+
+const captions: Record<string, string> = {
+  MISSED_TRIGGER: '漏触发', FALSE_POSITIVE: '误触发', WRONG_ROUTE: '路由错误',
+  CHECK_FAILED: '校验失败', PARSE_ERROR: '解析失败', UNVERIFIED: '无法核验',
+  surgical_fix: '局部修订', trigger_precision: '触发精调', compact_generalize: '精简泛化',
+  file: '指定文件', legacy: '历史候选',
+  TRAIN_NOT_SELECTED: '未入选', REJECT_REGRESSION: '出现退步', REJECT_BLOAT: '篇幅超限',
+  REJECT_OVERFIT_LINT: '静态审查拦截', REJECT_OVERFIT: '留出集退步', REJECT_NO_GAIN: '未见增益',
+  REJECT_UNKNOWN_UNRESOLVED: '证据不足', RETIRE_RECOMMENDED: '建议复核退役',
+  STOPPED_BUDGET: '预算不足', PROMOTE_READY: '通过门控', RUNNING: '进行中',
 };
 
 function delta(after: number, before: number) {
   return (after - before).toLocaleString('zh-CN', { signDisplay: 'exceptZero' });
 }
 
+function fraction(result?: Result | null) {
+  return result ? result.passed + '/' + result.count : '未评测';
+}
+
 function Evaluations({ items }: { items: Evaluation[] }) {
   return <section className="cx-list cx-runs">
     <h3>最近隔离对照 <span>EVOLVE_SKILL</span></h3>
     {items.length === 0 && <p>暂无演化记录。通过 CLI 运行评测后，可在这里查看裁决。</p>}
-    {items.map(run => {
+    {items.map((run, index) => {
       const hold = run.metrics.HOLDOUT;
       const e = run.evidence;
-      return <article key={run.runId}>
-        <div><strong>{run.name}</strong> · {run.track === 'TRIGGER_ROUTE' ? '触发与路由' : '确定性沙盒'}
-          <small>{run.runnerKind === 'mock' ? '离线模拟' : run.runnerKind}{run.dryRun && ' · 干跑'}</small>
+      const verdict = run.gateVerdict ?? run.status;
+      const failures = Object.entries(run.diagnostics);
+      return <details key={run.runId} open={index === 0}>
+        <summary>
+          <strong>{run.name}</strong>
+          <span>{run.track === 'TRIGGER_ROUTE' ? '触发与路由' : '确定性沙盒'}</span>
+          <span>{run.runnerKind === 'mock' ? '离线模拟' : run.runnerKind + ' 协议'}{run.dryRun && ' / 干跑'}</span>
+          <b title={verdict}>{captions[verdict] ?? verdict}</b>
+        </summary>
+        <div className="cx-receipt">
+          <span title={run.runId}>运行 {run.runId.slice(0, 8)}</span>
+          <span>调用 {run.budgetUsed.calls} 次{run.budgetUsed.usageUnknown && '，用量未确认'}</span>
+          <span>E3 {e.E3} / E4 {e.E4} / E5 {e.E5}</span>
+          {e.unknown > 0 && <span>未决 {e.unknown}</span>}
         </div>
-        <div><code>{run.gateVerdict ?? run.status}</code>
-          <small>E3 {e.E3} · E4 {e.E4} · E5 {e.E5}{e.unknown > 0 && ' · 未决 ' + e.unknown}</small>
+        <div className="cx-comparison">
+          <section>
+            <h4>训练集筛选 <small>基线 {fraction(run.metrics.TRAIN?.BASELINE)}</small></h4>
+            <div className="cx-receipt">
+              {failures.map(([code,n]) => <span key={code} title={code}>{captions[code] ?? code} {n}</span>)}
+              {!failures.length && <span>无已记录的基线失败项</span>}
+            </div>
+            {run.candidates.map(c => <div className="cx-candidate" key={c.candidateId} data-selected={c.selected}>
+              <span title={c.strategy}>{captions[c.strategy] ?? c.strategy}</span>
+              <span>{fraction(c.train)}</span>
+              <span title={[c.verdict, ...c.lint].join(' / ')}>{c.selected ? '入选' : captions[c.verdict] ?? c.verdict}</span>
+            </div>)}
+          </section>
+          <section>
+            <h4>留出集裁决 <small>{verdict}</small></h4>
+            {hold && e.E5 > 0 ? <>
+              <div className="cx-arms">
+                {([['无技能', hold.NO_SKILL], ['基线', hold.BASELINE], ['候选', hold.CANDIDATE]] as const).map(
+                  ([name, result]) => <div key={name}><small>{name}</small>
+                    <strong>{fraction(result)}</strong></div>)}
+              </div>
+              <small>候选相对基线的 Token 变化</small>
+              <div className="cx-receipt">
+                <span>全量上下文与输出 {delta(hold.CANDIDATE.allTokens, hold.BASELINE.allTokens)}</span>
+                <span>非缓存计费 {delta(hold.CANDIDATE.uncachedTokens, hold.BASELINE.uncachedTokens)}</span>
+              </div>
+            </> : <p>{hold ? '存在未决结果，无法形成完整对照。' : '暂无完整留出集评测。'}</p>}
+          </section>
         </div>
-        {hold && e.E5 > 0 ? <>
-          <div>留出集通过率
-            <small>{[hold.NO_SKILL, hold.BASELINE, hold.CANDIDATE].map(r => r.passed + '/' + r.count).join(' → ')}</small>
-          </div>
-          <div>候选相对基线 · Token
-            <small>全量上下文与输出 {delta(hold.CANDIDATE.allTokens, hold.BASELINE.allTokens)}
-              {' · '}非缓存计费 {delta(hold.CANDIDATE.uncachedTokens, hold.BASELINE.uncachedTokens)}</small>
-          </div>
-        </> : <div>未形成完整对照</div>}
-      </article>;
+      </details>;
     })}
-    {items.length > 0 && <p>留出集依次为无技能、基线、候选。离线模拟按词法估算 Token，无实际计费。</p>}
+    {items.length > 0 && <p>分数为通过数 / 用例数。仅入选候选进入留出集。离线模拟按词法估算 Token，无实际计费。</p>}
   </section>;
 }
 
@@ -94,24 +143,24 @@ export default function CodexAudit() {
           ['宿主已停用', s.hostDisabledMetadataTokens, s.hostDisabledCount],
           ['.curated 缓存', s.catalogCuratedMetadataTokens, s.catalogCuratedCount],
         ].map(([title, amount, count]) => <div key={title}>
-          <dt>{title} · {count} 份</dt><dd>{amount.toLocaleString()} <small>Token</small></dd>
+          <dt>{title} / {count} 份</dt><dd>{amount.toLocaleString()} <small>Token</small></dd>
         </div>)}</dl>
-        <p>{s.total} 个目录 · {s.discovered} 份有效候选 · 元数据合计 {s.metadataTokens.toLocaleString()} Token。
+        <p>{s.total} 个目录 / {s.discovered} 份有效候选 / 元数据合计 {s.metadataTokens.toLocaleString()} Token。
           活跃自定义按配置估算，实际注入量未知。近 {report.days} 天有 {s.active} 份留下 E2 信号
           （{report.coverage.logFiles} 份日志，跳过 {report.coverage.skippedLines} 行）。</p>
         <Evaluations items={data[2].items} />
         <div className="cx-grid">
           <Findings title="重名与版本分叉" rows={report.duplicates.map(i =>
             [i.name, (i.activeKind ? '同时启用' : i.includesCatalog ? '含缓存' : '含停用项') +
-              ((i.activeKind ?? i.kind) === 'FORK' ? ' · 分叉' : ' · 相同')])} />
-          <Findings title="触发重叠 · 静态估算" rows={report.conflicts.map(i =>
-            [i.a + ' / ' + i.b, Math.round(i.similarity * 100) + '% · ' + i.keywords.slice(0, 3).join(' ')])} />
-          <Findings title="高占用且未见激活 · 全目录" rows={report.zombies.map(i =>
-            [i.name, i.sourceAlias + ' · ' + i.metadataTokens + ' Token'])} />
+              ((i.activeKind ?? i.kind) === 'FORK' ? ' / 分叉' : ' / 相同')])} />
+          <Findings title="触发重叠 / 静态估算" rows={report.conflicts.map(i =>
+            [i.a + ' / ' + i.b, Math.round(i.similarity * 100) + '% / ' + i.keywords.slice(0, 3).join(' ')])} />
+          <Findings title="高占用且未见激活 / 全目录" rows={report.zombies.map(i =>
+            [i.name, i.sourceAlias + ' / ' + i.metadataTokens + ' Token'])} />
           <Findings title="待人工审核" rows={data[1].items.map(i => ['#' + i.id + ' ' + i.proposalType, i.skillKey])} />
         </div>
         <Findings title="元数据占用前 15 项" rows={report.top15.map(i =>
-          [i.name, i.sourceAlias + ' · ' + i.metadataTokens + ' Token'])} />
+          [i.name, i.sourceAlias + ' / ' + i.metadataTokens + ' Token'])} />
       </>}
   </section>;
 }

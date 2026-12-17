@@ -36,7 +36,7 @@ TOOLS = {entry["name"]: entry for entry in (
           "baseBundleSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
           "rationale": {"type": "string", "enum": list(ledger.REASONS)}},
          ("skillKey", "proposalType", "baseBundleSha256")),
-    tool("evolve_status", "Read isolated evaluation receipts, holdout metrics and budgets.",
+    tool("evolve_status", "Read TRAIN diagnostics, candidates, arm totals, holdout results and budgets.",
          {**PAGE, "runId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}),
     tool("profile_plan", "Preview a named profile. Does not change host configuration.",
          {**PAGE, "profile": TEXT}, ("profile",)),
@@ -94,7 +94,12 @@ def call(db, scope, name, args, roots=None):
         case "propose":
             return ledger.propose(db, scope, **params)
         case "evolve_status":
-            return queries.runs(db, scope, params.get("runId"), start, stop-start)
+            # Each result is sent twice (structured and text). Keep pages within the wire budget.
+            data = queries.runs(db, scope, params.get("runId"), start, stop-start)
+            while len(data["items"]) > 1 and len(encode(data).encode()) > FRAME // 3:
+                data["items"].pop()
+                data["nextOffset"] = start + len(data["items"])
+            return data
         case "profile_plan":
             if roots is None or scope != roots.scope_id:
                 raise ValueError
@@ -130,7 +135,7 @@ def dispatch(db, scope, req, ready, roots=None):
     if method == "initialize" and not ready:
         version = p.get("protocolVersion")
         result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
-                  "serverInfo": {"name": "axis-skills", "version": "2.0.0"},
+                  "serverInfo": {"name": "axis-skills", "version": "2.5.0"},
                   "capabilities": {"tools": {"listChanged": False}}}
     elif method == "ping":
         result = {}

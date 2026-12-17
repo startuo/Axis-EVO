@@ -103,9 +103,32 @@ def runs(db, scope, run_id=None, offset=0, limit=8):
     count = db.execute("SELECT count(*) FROM evolution_runs r WHERE "+condition, params).fetchone()[0]
     items = []
     for row in db.execute(f"""SELECT r.*,(SELECT s.name FROM skill_snapshots s WHERE s.scope_id=r.scope_id
-        AND s.skill_key=r.skill_key AND s.bundle_sha256=r.base_bundle_sha256 LIMIT 1) AS name,c.candidate_id,c.candidate_bundle_sha256,c.staged_rel_path
-        FROM evolution_runs r LEFT JOIN evolution_candidates c USING(run_id)
-        WHERE {condition} ORDER BY r.created_at DESC LIMIT ? OFFSET ?""", (*params, limit, offset)):
+        AND s.skill_key=r.skill_key AND s.bundle_sha256=r.base_bundle_sha256 LIMIT 1) AS name
+        FROM evolution_runs r
+        WHERE {condition} ORDER BY r.created_at DESC,r.rowid DESC LIMIT ? OFFSET ?""", (*params, limit, offset)):
+        candidates = []
+        metrics = json.loads(row["metrics_json"])
+        diagnostics = metrics.pop("diagnostics", {})
+        for candidate in db.execute("SELECT * FROM evolution_candidates WHERE run_id=? ORDER BY rowid",
+                                    (row["run_id"],)):
+            hypothesis = json.loads(candidate["hypothesis_json"])
+            diagnostics = hypothesis.get("diagnostics", {})
+            train = hypothesis.get("train") if "strategy" in hypothesis else metrics.get("TRAIN", {}).get("CANDIDATE")
+            candidates.append({"candidateId": candidate["candidate_id"],
+                               "candidateBundleSha256": candidate["candidate_bundle_sha256"],
+                               "strategy": hypothesis.get("strategy", "legacy"),
+                               "selected": hypothesis.get("selected", False),
+                               "train": train, "verdict": candidate["status"],
+                               "lint": json.loads(candidate["gso_lint_json"]),
+                               "staged": bool(candidate["staged_rel_path"])})
+        primary = next((item for item in candidates if item["selected"]),
+                       candidates[0] if len(candidates) == 1 else {})
+        totals = {arm: dict(count=sample_count, passed=passed, unknown=unknown, allTokens=full,
+                            uncachedTokens=uncached, turns=turns)
+                  for arm, sample_count, passed, unknown, full, uncached, turns in db.execute("""
+                      SELECT arm,count(*),sum(passed),sum(unknown_flag),sum(all_tokens),
+                             sum(uncached_tokens),sum(turns)
+                      FROM eval_executions WHERE run_id=? GROUP BY arm""", (row["run_id"],))}
         evidence_counts = dict(db.execute("""SELECT evidence_level,count(*) FROM eval_executions
             WHERE run_id=? GROUP BY evidence_level""", (row["run_id"],)))
         n = sum(evidence_counts.values())
@@ -114,9 +137,10 @@ def runs(db, scope, run_id=None, offset=0, limit=8):
         items.append({"runId": row["run_id"], "name": row["name"], "skillKey": row["skill_key"], "track": row["track"],
                       "runnerKind": row["runner_kind"], "status": row["status"], "dryRun": bool(row["dry_run"]),
                       "gateVerdict": row["gate_verdict"], "createdAt": row["created_at"],
-                      "baseBundleSha256": row["base_bundle_sha256"], "candidateId": row["candidate_id"],
-                      "candidateBundleSha256": row["candidate_bundle_sha256"], "staged": bool(row["staged_rel_path"]),
-                      "budgetUsed": json.loads(row["budget_used_json"]), "metrics": json.loads(row["metrics_json"]),
+                      "baseBundleSha256": row["base_bundle_sha256"], "candidateId": primary.get("candidateId"),
+                      "candidateBundleSha256": primary.get("candidateBundleSha256"), "staged": primary.get("staged", False),
+                      "candidates": candidates, "diagnostics": diagnostics, "armTotals": totals,
+                      "budgetUsed": json.loads(row["budget_used_json"]), "metrics": metrics,
                       "evidence": {"E3": n, "E4": n-e3, "E5": e5, "unknown": e3}})
     return {"items": items, "count": count, "nextOffset": offset+limit if offset+limit < count else None}
 
