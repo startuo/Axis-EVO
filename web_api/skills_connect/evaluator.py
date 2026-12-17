@@ -37,6 +37,30 @@ def _unique_fields(pairs):
     return result
 
 
+def unwrap(text, languages):
+    """Only accept a whole response or a single, unambiguous outer fence."""
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return text
+    lines = stripped.splitlines(keepends=True)
+    fence = re.fullmatch(r"(`{3,})[ \t]*(\w*)", lines[0].strip())
+    require(fence and fence[2].lower() in languages and len(lines) >= 3
+            and lines[-1].strip() == fence[1])
+    require(not any(line.strip().startswith(fence[1]) for line in lines[1:-1]))
+    return "".join(lines[1:-1])
+
+
+def extract_json(text):
+    value = json.loads(unwrap(text, ("", "json")), object_pairs_hook=_unique_fields)
+    require(type(value) is dict)
+    return value
+
+
+def visible_seed(case):
+    tests = {c["path"] for c in case.get("checks", []) if "unittest" in c}
+    return {p: text for p, text in case.get("seed", {}).items() if p not in tests}
+
+
 def load_suite(path):
     with checked(path).open("rb") as source:
         raw = source.read((2 << 20) + 1)
@@ -52,9 +76,6 @@ def load_suite(path):
         require(type(case["id"]) is str and identifier(case["id"]) and case["id"] not in identities
                 and case["split"] in SPLITS and isinstance(case["prompt"], str) and case["prompt"].strip())
         identities.add(case["id"])
-        fingerprint = (" ".join(case["prompt"].lower().split()), json.dumps(case.get("seed"), sort_keys=True))
-        require(fingerprint not in inputs)
-        inputs.add(fingerprint)
         if route:
             require(case.keys() <= {"id", "split", "prompt", "shouldTrigger", "expectedRoute"}
                     and type(case.get("shouldTrigger")) is bool)
@@ -63,12 +84,17 @@ def load_suite(path):
         else:
             require(case.keys() == {"id", "split", "prompt", "seed", "checks"} and type(case["seed"]) is dict
                     and type(case["checks"]) is list and case["checks"])
+            require(len(case["seed"]) <= 128 and len({p.casefold() for p in case["seed"]}) == len(case["seed"]))
             for name, value in case["seed"].items():
                 require(relative(name) and type(value) is str)
             for check in case["checks"]:
                 require(type(check) is dict and "path" in check and relative(check["path"]))
                 fields = check.keys()-{"path"}
-                if fields == {"regex"}:
+                if fields in ({"ast_syntax"}, {"unittest"}):
+                    require(check[next(iter(fields))] is True and check["path"].endswith(".py"))
+                    if "unittest" in fields:
+                        require(check["path"] in case["seed"])
+                elif fields == {"regex"}:
                     require(type(check["regex"]) is str)
                     re.compile(check["regex"])
                 elif fields == {"jsonField", "equals"}:
@@ -78,6 +104,10 @@ def load_suite(path):
                             and type(check["stdout"]) is str and type(check["exitCode"]) is int)
                 else:
                     require(fields == {"exists"} and type(check["exists"]) is bool)
+        # Hidden tests cannot turn a repeated model input into a fresh holdout.
+        fingerprint = (" ".join(case["prompt"].lower().split()), json.dumps(visible_seed(case), sort_keys=True))
+        require(fingerprint not in inputs)
+        inputs.add(fingerprint)
     for split in SPLITS:
         group = [c for c in cases if c["split"] == split]
         require(group and (not route or {c["shouldTrigger"] for c in group} == {False, True}))
@@ -95,19 +125,37 @@ def _write(work, files):
 
 
 def _program(work, script, path, stdin=b""):
-    return subprocess.run([sys.executable, "-I", "-S", "-B", "-c", script, path],
+    args = [str(script)] if isinstance(script, Path) else ["-c", script]
+    return subprocess.run([sys.executable, "-I", "-S", "-B", *args, path],
                           cwd=work, env={k: os.environ[k] for k in ("SystemRoot", "WINDIR") if k in os.environ},
                           input=stdin, capture_output=True, timeout=5, check=False)
 
 
-def verify(work, check):
-    target = checked(work/check["path"])
+def verify(work, check, seed=None):
+    target = checked(work / relative(check["path"]))
     if "exists" in check:
         return target.is_file() == check["exists"]
     if not target.is_file():
         return False
+    if "ast_syntax" in check:
+        script = ("import ast,pathlib,sys; source=pathlib.Path(sys.argv[1]).read_bytes();"
+                  "compile(ast.parse(source),'<exercise>','exec')")
+        result = _program(work, script, check["path"])
+        require(result.returncode in (0, 1))
+        return result.returncode == 0
+    if "unittest" in check:
+        require(seed is not None and check["path"] in seed
+                and target.read_bytes() == seed[check["path"]].encode())
+        sources = {check["path"]: seed[check["path"]]}
+        for file in work.glob("*.py"):
+            if file.is_file():
+                sources[file.name] = checked(file).read_text(encoding="utf8")
+        result = _program(work, Path(__file__).with_name("code_check.py"), check["path"],
+                          json.dumps(sources).encode())
+        require(result.returncode in (0, 1))
+        return result.returncode == 0
     if "command" in check:
-        # Fixed programs only, never a shell, fixture script or generated code.
+        # Fixed programs only, never a shell.
         result = _program(work, COMMANDS[check["command"]], check["path"])
         return result.returncode == check["exitCode"] and result.stdout.decode().replace("\r\n", "\n") == check["stdout"]
     if "regex" in check:
@@ -133,7 +181,7 @@ def prompt_for(track, case, skill):
     if track == TRACKS[0]:
         instruction = 'Return JSON {"trigger":bool,"route":string|null}. No skill means no trigger.'
     else:
-        task["files"] = case["seed"]
+        task["files"] = visible_seed(case)
         instruction = 'Return JSON {"files":{relative_filename:complete_utf8_text}} for changes only.'
     return instruction + "\n" + json.dumps(task, ensure_ascii=False, sort_keys=True)
 
@@ -167,14 +215,15 @@ def execute(runner, track, case, arm, text, bound, seed):
     spent, passed, unknown, triggered, routed = Usage(0, 0), False, False, None, None
     prompt = prompt_for(track, case, text)
     response = ""
+    failure = "UNVERIFIED"
     try:
         with tempfile.TemporaryDirectory() as fresh:
             work = Path(fresh)/"work"
             shutil.copytree(seed, work)
-            task = {"prompt": case["prompt"], "seed": case.get("seed", {})}
+            task = {"prompt": case["prompt"], "seed": visible_seed(case)}
             response, spent = runner.call(prompt, lambda: simulate(track, task, text))
-            output = json.loads(response, object_pairs_hook=_unique_fields)
-            require(type(output) is dict)
+            failure = "PARSE_ERROR"
+            output = extract_json(response)
             if track == TRACKS[0]:
                 require(output.keys() == {"trigger", "route"} and type(output["trigger"]) is bool)
                 triggered, route = output["trigger"], output["route"]
@@ -184,9 +233,12 @@ def execute(runner, track, case, arm, text, bound, seed):
                     routed = triggered and route == case["expectedRoute"]
                 passed = triggered == case["shouldTrigger"] and routed is not False
             else:
-                require(output.keys() == {"files"})
+                require(output.keys() == {"files"} and type(output["files"]) is dict)
+                locked = {c["path"].casefold() for c in case["checks"] if "unittest" in c}
+                require(all(p.casefold() not in locked for p in output["files"]))
                 _write(work, output["files"])
-                passed = all([verify(work, check) for check in case["checks"]])
+                failure = "UNVERIFIED"
+                passed = all([verify(work, check, case["seed"]) for check in case["checks"]])
                 require(work.is_dir())
     except BudgetStop as stop:
         if stop.spent is None:
@@ -199,49 +251,74 @@ def execute(runner, track, case, arm, text, bound, seed):
                uncached_tokens=spent.uncached, wall_ms=int(1000*(time.monotonic()-start)),
                evidence_level=EVIDENCE[0 if unknown else 1])
     row["receipt_sha256"] = digest(json.dumps([row, digest(prompt), digest(response), triggered, routed], sort_keys=True))
+    if unknown:
+        row["failure"] = failure
     return row, triggered, routed
 
 
-def evaluate(suite, runner, versions, rows):
-    signals = {}
-    for split in SPLITS:
-        for case in suite["cases"]:
-            if case["split"] != split:
-                continue
-            with tempfile.TemporaryDirectory() as fresh:
-                seed = Path(fresh)
-                _write(seed, case.get("seed", {}))
-                for arm in ARMS:
-                    row, triggered, routed = execute(runner, suite["track"], case, arm, *versions[arm], seed)
-                    rows.append(row)
-                    signals[case["id"], arm] = (triggered, routed)
-                    runner.reserve(0, 0)
-                    if runner.used["usageUnknown"]:
-                        return {}
-    return summarize(suite, versions, rows, signals)
+def evaluate_arm(suite, runner, split, arm, text, bound, rows, failures=None):
+    """Measure one split once. Keep case identities and oracle details out of diagnostics."""
+    samples = []
+    positives = false_positives = routes = 0
+    hit = wrong = 0
+    for case in suite["cases"]:
+        if case["split"] != split:
+            continue
+        with tempfile.TemporaryDirectory() as fresh:
+            seed = Path(fresh)
+            _write(seed, case.get("seed", {}))
+            row, triggered, routed = execute(runner, suite["track"], case, arm, text, bound, seed)
+        rows.append(row)
+        samples.append(row)
+        runner.reserve(0, 0)
+        symptom = None
+        if row["unknown_flag"]:
+            symptom = row.pop("failure")
+        elif suite["track"] == TRACKS[0]:
+            if case["shouldTrigger"]:
+                positives += 1
+                hit += int(triggered)
+                if not triggered:
+                    symptom = "MISSED_TRIGGER"
+                elif routed is False:
+                    symptom = "WRONG_ROUTE"
+                if "expectedRoute" in case:
+                    routes += 1
+                    wrong += int(not routed)
+            elif triggered:
+                false_positives += 1
+                symptom = "FALSE_POSITIVE"
+        elif not row["passed"]:
+            symptom = "CHECK_FAILED"
+        if symptom and failures is not None:
+            failures[symptom] = failures.get(symptom, 0) + 1
+        if runner.used["usageUnknown"]:
+            raise Unverified
+    name, desc, _, _ = frontmatter(text)
+    passed = sum(r["passed"] for r in samples)
+    result = {"metadataTokens": tokens(name+" "+desc), "count": len(samples),
+              "passed": passed, "passRate": passed/len(samples),
+              "unknown": sum(r["unknown_flag"] for r in samples),
+              "allTokens": sum(r["all_tokens"] for r in samples),
+              "uncachedTokens": sum(r["uncached_tokens"] for r in samples),
+              "turns": sum(r["turns"] for r in samples)}
+    if suite["track"] == TRACKS[0]:
+        # Do not turn an unparseable response into a measured false negative.
+        negatives = len(samples) - positives
+        result.update(recall=hit/positives if not result["unknown"] else None,
+                      falsePositiveRate=false_positives/negatives if not result["unknown"] else None,
+                      routeAccuracy=(routes-wrong)/routes if routes and not result["unknown"] else None)
+    return result
 
 
-def summarize(suite, versions, rows, signals):
-    metrics = {}
-    for split in SPLITS:
-        cases = [c for c in suite["cases"] if c["split"] == split]
-        metrics[split] = {}
-        for arm in ARMS:
-            samples = [r for r in rows if r["arm"] == arm and r["split"] == split]
-            name, desc, _, _ = frontmatter(versions[arm][0])
-            record = {"metadataTokens": tokens(name+" "+desc), "count": len(samples),
-                      "passed": sum(r["passed"] for r in samples), "unknown": sum(r["unknown_flag"] for r in samples),
-                      "allTokens": sum(r["all_tokens"] for r in samples),
-                      "uncachedTokens": sum(r["uncached_tokens"] for r in samples),
-                      "turns": sum(r["turns"] for r in samples)}
-            record["passRate"] = record["passed"]/len(samples)
-            if suite["track"] == TRACKS[0]:
-                for key, index, group in (("recall", 0, [c for c in cases if c["shouldTrigger"]]),
-                                          ("falsePositiveRate", 0, [c for c in cases if not c["shouldTrigger"]]),
-                                          ("routeAccuracy", 1, [c for c in cases if c.get("expectedRoute")])):
-                    record[key] = sum(bool(signals[c["id"], arm][index]) for c in group)/len(group) if group else None
-            metrics[split][arm] = record
-    return metrics
+def quality(item):
+    if "recall" in item:
+        return (item["recall"], -item["falsePositiveRate"], item["routeAccuracy"] or 0, item["passRate"])
+    return (item["passRate"],)
+
+
+def regresses(candidate, base):
+    return any(x < y for x, y in zip(quality(candidate), quality(base)))
 
 
 def gate(track, metrics, rows):
@@ -251,20 +328,15 @@ def gate(track, metrics, rows):
         row["evidence_level"] = EVIDENCE[2]
     route = track == TRACKS[0]
 
-    def quality(item):
-        if route:
-            return (item["recall"], -item["falsePositiveRate"], item["routeAccuracy"] or 0, item["passRate"])
-        return (item["passRate"],)
-
     def gain(group):
-        return any(x > y for x, y in zip(quality(group["CANDIDATE"]), quality(group["BASELINE"])))
+        return regresses(group["BASELINE"], group["CANDIDATE"])
 
     hold = metrics["HOLDOUT"]
     zero, base, candidate = (hold[key] for key in ARMS)
     if not route and zero["passRate"] >= max(base["passRate"], candidate["passRate"]) and all(
             zero[k] <= base[k] for k in ("allTokens", "uncachedTokens", "turns")):
         return "RETIRE_RECOMMENDED"
-    if any(x < y for x, y in zip(quality(candidate), quality(base))):
+    if regresses(candidate, base):
         return "REJECT_OVERFIT" if gain(metrics["TRAIN"]) else "REJECT_REGRESSION"
     if route and candidate["recall"] == 0:
         return "REJECT_NO_GAIN"

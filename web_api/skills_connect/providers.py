@@ -4,6 +4,7 @@ from http.client import HTTPException
 import json
 import math
 import os
+import re
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
@@ -48,14 +49,28 @@ def usage(kind, data):
     if kind == "anthropic":
         return Usage(data["input_tokens"], data["output_tokens"], data.get("cache_read_input_tokens", 0),
                      data.get("cache_creation_input_tokens", 0))
-    detail = data.get("prompt_tokens_details") or {}
+    detail = data.get("prompt_tokens_details")
+    if detail is None:
+        detail = {}
+    require(type(detail) is dict)
     read, created = detail.get("cached_tokens", 0), detail.get("cache_write_tokens", 0)
     require(type(data["prompt_tokens"]) is int)
     return Usage(data["prompt_tokens"]-read-created, data["completion_tokens"], read, created)
 
 
+def loopback_proxy(value):
+    match = re.fullmatch(r"http://(127\.0\.0\.1|localhost|\[::1\]):([1-9][0-9]{0,4})", value, re.ASCII)
+    require(match and int(match[2]) <= 65535)
+    # Do not resolve a local alias via DNS or let NO_PROXY override this choice.
+    return match[1].replace("localhost", "127.0.0.1") + ":" + match[2]
+
+
 class Runner:
-    def __init__(self, kind, caps, *, base_url=None, model=None, timeout=30, micros_per_token=None, max_output=2048):
+    def __init__(self, kind, caps, *, base_url=None, model=None, timeout=30, micros_per_token=None,
+                 max_output=2048, proxy=None, temperature=0.0):
+        require(type(temperature) in (float, int) and 0 <= temperature <= 1)
+        self.temperature = float(temperature)
+        self.proxy = loopback_proxy(proxy) if proxy is not None else None
         self.kind, self.caps = kind, caps
         self.used = dict(calls=0, allTokens=0, uncachedTokens=0, costMicros=0, usageUnknown=False)
         self.rate = 0
@@ -106,16 +121,20 @@ class Runner:
         require(key and key.isprintable() and key not in prompt)
         headers = ({"x-api-key": key, "anthropic-version": "2023-06-01"} if anthropic
                    else {"Authorization": "Bearer " + key})
-        body = {"model": self.model, "max_tokens": self.max_output,
+        body = {"model": self.model, "max_tokens": self.max_output, "temperature": self.temperature,
                 "messages": [{"role": "user", "content": prompt}]}
         req = Request(self.endpoint, json.dumps(body).encode(), {"Content-Type": "application/json", **headers})
+        if self.proxy:
+            req.set_proxy(self.proxy, "http")
         with build_opener(ProxyHandler({}), NoRedirect()).open(req, timeout=self.timeout) as reply:
             raw = reply.read((4 << 20) + 1)
             require(len(raw) <= 4 << 20)
             data = json.loads(raw)
         if anthropic:
             require(data.get("stop_reason", "end_turn") == "end_turn")
-            text = data["content"][0]["text"]
+            blocks = data["content"]
+            require(type(blocks) is list)
+            text = "".join(block["text"] for block in blocks if block["type"] == "text")
         else:
             choice = data["choices"][0]
             require(choice.get("finish_reason", "stop") == "stop")

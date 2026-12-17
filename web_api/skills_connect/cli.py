@@ -66,6 +66,9 @@ def parser():
             execute.add_argument("--suite", type=Path, required=True)
             execute.add_argument("--runner", choices=("mock", "openai", "anthropic"), default="mock")
             execute.add_argument("--candidate-file", type=Path)
+            execute.add_argument("--candidates", type=int, choices=(1, 2, 3), default=1)
+            execute.add_argument("--proxy", metavar="LOOPBACK_HTTP_URL")
+            execute.add_argument("--temperature", type=float, default=0.0)
             execute.add_argument("--dry-run", action="store_true")
             execute.add_argument("--base-url")
             execute.add_argument("--model")
@@ -135,7 +138,8 @@ def run(args, db, roots):
             if args.action == "run":
                 return evolver.run(db, roots, args.proposal, args.suite, args.runner, args.candidate_file,
                                    args.dry_run, base_url=args.base_url, model=args.model, timeout=args.timeout,
-                                   micros_per_token=args.micros_per_token, max_output=args.max_output)
+                                   micros_per_token=args.micros_per_token, max_output=args.max_output,
+                                   candidates=args.candidates, proxy=args.proxy, temperature=args.temperature)
             if args.action == "status":
                 return queries.runs(db, scope, args.identity, args.offset)
             if args.action == "diff":
