@@ -14,10 +14,17 @@ from .paths import checked
 from .providers import BudgetStop, Runner, Unverified
 from .scanner import IncompleteBundle, MAX_MARKDOWN, frontmatter, manifest
 
-PRIVATE = re.compile(r"(?i)(?:[a-z]:[\\/]|\\\\|(?:^|[\s\"'=(\x60])/(?!/)[^\s/]+|"
-                     r"(?:sk-|gh[pousr]_|github_pat_|AKIA|xox[baprs]-)[\w-]{6,}|"
-                     r"bearer\s+\S+|(?:api[_-]?key|password|secret|token)\s*[:=]\s*\S+|"
-                     r"-----BEGIN [\w ]*PRIVATE KEY-----)", re.M)
+PRIVATE = re.compile(
+    r"(?i)(?:"
+    r"(?<![a-z0-9_])[a-z]:[\\/]|"
+    r"(?<!\\)\\\\[a-z0-9_.-]+[\\/]|"
+    r"(?:^|[\s\"'=(\x60])/(?:users|home|root|etc|var|opt|tmp|mnt|volumes|library|applications|private|proc|sys|srv|usr|bin|sbin)(?:/|(?=[\s\"'\x60)\]]|$))|"
+    r"(?<![a-z0-9_-])(?:sk-|gh[pousr]_|github_pat_|akia|xox[baprs]-)[\w-]{6,}|"
+    r"\bbearer[ \t]+(?!<|\$\{?|your_|(?:auth|tokens?|header|scheme)\b)\S+|"
+    r"(?<![a-z0-9_-])(?:api[_-]?key|password|secret|token)[ \t]*[:=][ \t]*['\"]?(?!<|\$\{?|your_|xxx|placeholder|\.\.\.|none|null|true|false)\S+|"
+    r"-----BEGIN [\w ]*PRIVATE KEY-----)",
+    re.M,
+)
 
 
 def lint(text, suite):
