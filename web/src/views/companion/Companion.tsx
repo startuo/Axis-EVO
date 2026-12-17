@@ -29,8 +29,8 @@ const tabs = [['任务与审批', ListChecks], ['Skill 库', Layers3], ['知识�
 
 function excerpt(data: StructuredPreview) {
   switch (data.kind) {
-    case 'word': return data.blocks.map(b => b.type === 'table' ? b.rows.map(r => r.join(' · ')).join('\n') : b.text).join('\n');
-    case 'table': return [data.header, ...data.rows].map(r => r.join(' · ')).join('\n');
+    case 'word': return data.blocks.map(b => b.type === 'table' ? b.rows.map(r => r.join(' | ')).join('\n') : b.text).join('\n');
+    case 'table': return [data.header, ...data.rows].map(r => r.join(' | ')).join('\n');
     case 'presentation': return data.slides.map(s => [s.title, ...s.points.map(p => p.text)].join('\n')).join('\n');
     case 'pdf': return data.pages.map(p => p.text).join('\n');
     default: return '';
@@ -57,7 +57,7 @@ function Deliverable({ file, workspaceId }: { file: FileReceipt; workspaceId: st
     <button className="cp-file" aria-expanded={open} onClick={() => void expand()}>
       <FileText size={15}/><span>{file.path}</span><small>{file.sizeBytes.toLocaleString()} B</small><ChevronDown size={14}/>
     </button>
-    {open && <div className="cp-preview"><small>内容节选 · SHA-256 {file.sha256.slice(0,12)}</small>
+    {open && <div className="cp-preview"><small>内容节选，SHA-256 {file.sha256.slice(0,12)}</small>
       <p>{preview || '读取中…'}</p></div>}
   </div>;
 }
@@ -89,7 +89,9 @@ function Tasks({ workspaceId, tasks, onFull, profileId, busy, run }: {
         return <article key={t.taskId} className={'cp-card cp-' + t.status}>
           <div className="cp-line">
             <span className="cp-status"><Status size={14}/>{states[t.status]}</span>
-            {t.origin === 'external_dispatch' && <span className="cp-source">外部委派 · {t.clientLabel}</span>}
+            {t.origin === 'external_dispatch' && (
+              <span className="cp-source">{t.clientLabel ? `外部委派（${t.clientLabel}）` : '外部委派'}</span>
+            )}
             <time dateTime={t.createdAt} title={t.createdAt}>{new Date(t.createdAt).toLocaleTimeString('zh-CN', {hour:'2-digit', minute:'2-digit'})}</time>
           </div>
           <button className="cp-link" title="在完整工作台打开对话" onClick={() => run(async () => {
@@ -97,7 +99,7 @@ function Tasks({ workspaceId, tasks, onFull, profileId, busy, run }: {
             onFull(session);
           })}>{t.title}<ArrowUpRight size={15}/></button>
           {a && <div className="cp-review">
-            <strong>{actions[a.tool] ?? a.tool} · {a.risk === 'high' ? '高风险' : '工作区写入'}</strong>
+            <strong>{actions[a.tool] ?? a.tool}（{a.risk === 'high' ? '高风险' : '工作区写入'}）</strong>
             <code>{a.paths.join(' → ')}</code>
             <div className="cp-line"><small>仅本次操作</small>
               <button className="button" disabled={busy} onClick={() => decide('reject')}><X size={14}/>拒绝</button>

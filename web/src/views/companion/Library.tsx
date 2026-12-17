@@ -42,7 +42,7 @@ export function Skills({ workspaceId }: { workspaceId: string }) {
         <span>活跃分叉 <b>{summary.activeForks}</b></span>
         <span>活跃触发冲突 <b>{summary.activeOverlaps}</b></span>
       </div>
-      <small>上次快照 · 按启用配置与触发词估算</small>
+      <small>上次快照，按启用配置与触发词估算</small>
     </section> : !error && <p>{summary ? '暂无快照，请运行 axis-skills scan 后重新读取。' : '读取中…'}</p>}
     {data && <>
       <div className="cp-heading"><h2>最近隔离对照</h2><small>EVOLVE_SKILL</small></div>
@@ -58,18 +58,18 @@ export function Skills({ workspaceId }: { workspaceId: string }) {
               <div key={label}><small>{label}</small><b>{row.passed}/{row.count}</b>
                 <progress value={row.passed} max={row.count} aria-label={label + '留出集通过率'}/></div>)}
           </div> : <p>留出集对照未完成</p>}
-          <small>留出集通过率 · {r.runnerKind === 'mock' ? '离线模拟' : r.runnerKind}{r.dryRun && ' · 干跑'}</small>
+          <small>留出集通过率（{r.runnerKind === 'mock' ? '离线模拟' : r.runnerKind}{r.dryRun ? '，干跑' : ''}）</small>
         </article>;
       })}
       <div className="cp-heading"><h2>待审提案</h2><small>{data[1].items.length} 项</small></div>
       {!data[1].items.length && <p>暂无待审提案。</p>}
       {data[1].items.map(p => <div className="cp-row" key={p.id}>
-        <FileStack size={15}/><span>{p.skillKey}</span><small>#{p.id} · {p.proposalType}</small></div>)}
+        <FileStack size={15}/><span>{p.skillKey}</span><small>#{p.id} {p.proposalType}</small></div>)}
     </>}
     <div className="cp-heading"><h2>工作区技能</h2><small>{skills?.length ?? '…'} 项</small></div>
     {skills?.length === 0 && <p>当前工作区未导入技能。</p>}
     {skills?.map(s => <div className="cp-row" key={s.id}><Layers3 size={15}/><span>{s.name}</span>
-      <small>v{s.version} · {s.status === 'archived' ? '已归档' : '启用'}</small></div>)}
+      <small>v{s.version}（{s.status === 'archived' ? '已归档' : '启用'}）</small></div>)}
   </div>;
 }
 
@@ -126,6 +126,6 @@ export function Knowledge({ workspaceId, sources }: {workspaceId: string; source
     <div className="cp-heading"><h2>只读资料源</h2><small>{sources?.length ?? '…'} 个挂载</small></div>
     {sources?.map((source,i) => <div className="cp-row" key={i}><BookMarked size={15}/><span>{source.name}</span>
       <small>{source.kind === 'skills' ? '技能' : '知识库'}</small></div>)}
-    {vault && <p>Obsidian Vault · 已导入 {vault.filter(m => m.status==='confirmed').length} 条，待审 {vault.filter(m => m.status!=='confirmed').length} 条</p>}
+    {vault && <p>Obsidian Vault：已导入 {vault.filter(m => m.status==='confirmed').length} 条，待审 {vault.filter(m => m.status!=='confirmed').length} 条</p>}
   </div>;
 }
