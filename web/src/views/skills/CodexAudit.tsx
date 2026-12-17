@@ -99,7 +99,12 @@ function Evaluations({ items }: { items: Evaluation[] }) {
         </div>
       </details>;
     })}
-    {items.length > 0 && <p>分数为通过数 / 用例数。仅入选候选进入留出集。离线模拟按词法估算 Token，无实际计费。</p>}
+    {items.length > 0 && <p>分数为通过数 / 用例数。仅入选候选进入留出集。
+      {items.every(i => i.runnerKind === 'mock')
+        ? '离线模拟按词法估算 Token，无实际计费。'
+        : items.some(i => i.runnerKind === 'mock')
+          ? '离线模拟按词法估算，协议记录按服务端返回用量统计。'
+          : '协议记录按服务端返回用量统计。'}</p>}
   </section>;
 }
 

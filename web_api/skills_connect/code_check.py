@@ -11,6 +11,14 @@ SAFE_NAMES = """abs all any bool bytes chr dict divmod enumerate filter float fr
     isinstance len list map max min ord pow range reversed round set slice sorted str sum tuple zip
     AssertionError ArithmeticError Exception IndexError KeyError TypeError ValueError ZeroDivisionError"""
 SAFE = {key: getattr(builtins, key) for key in SAFE_NAMES.split()}
+BLOCKED_ATTRS = frozenset({
+    "format", "format_map",
+    "gi_frame", "gi_code", "gi_yieldfrom",
+    "cr_frame", "cr_code", "cr_await",
+    "ag_frame", "ag_code", "ag_await",
+    "f_back", "f_locals", "f_globals", "f_builtins", "f_code",
+    "tb_frame", "tb_next",
+})
 
 
 class Denied(Exception):
@@ -30,8 +38,8 @@ def validate(tree, test):
             raise Denied
         if isinstance(node, ast.Name) and node.id.startswith("__") and node.id != "__name__":
             raise Denied
-        if isinstance(node, ast.Attribute) and (node.attr.startswith("_") or node.attr in ("format", "format_map")
-                                               or not isinstance(node.ctx, ast.Load)):
+        if isinstance(node, ast.Attribute) and (node.attr.startswith("_") or node.attr in BLOCKED_ATTRS
+                                                or not isinstance(node.ctx, ast.Load)):
             raise Denied
         if isinstance(node, ast.FunctionDef) and (node.name.startswith("__") or node.decorator_list):
             raise Denied
@@ -86,6 +94,7 @@ def run():
     sources = json.loads(sys.stdin.buffer.read())
     sys.addaudithook(restrict)
     values = load(sources, sys.argv[1], test=True)
+    sources.clear()
     suite = unittest.TestSuite()
     for obj in values.values():
         if isinstance(obj, type) and issubclass(obj, unittest.TestCase) and obj is not unittest.TestCase:

@@ -45,16 +45,22 @@ class Usage:
         return self.uncached + self.cache_read + self.cache_creation
 
 
+def _opt_int(mapping, key):
+    value = mapping.get(key)
+    return 0 if value is None else value
+
+
 def usage(kind, data):
     if kind == "anthropic":
-        return Usage(data["input_tokens"], data["output_tokens"], data.get("cache_read_input_tokens", 0),
-                     data.get("cache_creation_input_tokens", 0))
+        return Usage(data["input_tokens"], data["output_tokens"],
+                     _opt_int(data, "cache_read_input_tokens"),
+                     _opt_int(data, "cache_creation_input_tokens"))
     detail = data.get("prompt_tokens_details")
     if detail is None:
         detail = {}
     require(type(detail) is dict)
-    read, created = detail.get("cached_tokens", 0), detail.get("cache_write_tokens", 0)
-    require(type(data["prompt_tokens"]) is int)
+    read, created = _opt_int(detail, "cached_tokens"), _opt_int(detail, "cache_write_tokens")
+    require(type(data["prompt_tokens"]) is int and type(read) is int and type(created) is int)
     return Usage(data["prompt_tokens"]-read-created, data["completion_tokens"], read, created)
 
 
