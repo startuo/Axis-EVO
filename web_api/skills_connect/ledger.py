@@ -1,4 +1,4 @@
-"""SQLite v2. Snapshots are immutable, inventory points only to the last complete scan."""
+"""SQLite v3. Snapshots are immutable, inventory points only to the last complete scan."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -7,7 +7,7 @@ import sqlite3
 from .codex_observer import observe
 from .paths import identifier
 from .scanner import discover
-from .schema_v2 import upgrade
+from . import schema_v2, schema_v3
 
 MODES = ("AUDIT_ONLY", "STRICT_GATE", "EVOLVE_SKILL", "META_RSI")
 LEGACY = {"OFF": "AUDIT_ONLY", "OBSERVE": "AUDIT_ONLY", "AUTO": "STRICT_GATE"}
@@ -90,9 +90,13 @@ def connect(roots, path=None, *, readonly=False, existing=False):
                 db = copy
                 db.row_factory = sqlite3.Row
                 db.execute("PRAGMA foreign_keys=ON")
-            upgrade(db)
-        if (db.execute("PRAGMA user_version").fetchone()[0] != 2 or
-                [r[0] for r in db.execute("SELECT version FROM schema_version")] != [2]):
+            schema_v2.upgrade(db)
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version == 2 and not (readonly or existing):
+            schema_v3.upgrade(db)
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+        if (version not in (2, 3) or
+                [r[0] for r in db.execute("SELECT version FROM schema_version")] != [version]):
             raise ValueError("incompatible ledger")
         db.execute("PRAGMA recursive_triggers=ON")
         if readonly:
