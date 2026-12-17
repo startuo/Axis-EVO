@@ -1,4 +1,6 @@
-# Codex Skills Connect · Phase 1.5 与 Phase 2 契约 v2
+# Codex Skills Connect Phase 2.5 契约
+
+本阶段用 mock 和 127.0.0.1 上的 OpenAI、Anthropic 模拟服务验证执行链路。未调用真实付费模型。真实模型上的质量增益、供应商用量和代理连通性仍需主控另行验证。
 
 扫描和体检只读宿主，区分目录占位、配置启用与会话观测。受控演化需要审批提案、配置预算并在本地 CLI 启动。默认离线模拟。只有显式选择 HTTP 执行器才请求外部模型。宿主改动另需精确摘要审批，回滚限定为原作用域的已用回执。引擎不连接 Codex 内部数据库。
 
@@ -68,9 +70,11 @@ args = ["mcp"]
 
 硬规则按归一化行去重，密度为每百个正文词法单位的硬规则数。脚手架占比来自重复或流程套话行的权重，排除硬规则。无硬规则、至少 12 个计分单位且占比达到 70% 标 RETIRE_CANDIDATE。其余达到 40% 或 2400 个计分单位标 BLOATED，其他为 LEAN。指标服务于人工分诊，不推断实际任务质量。
 
-## SQLite v2
+## SQLite v3 与历史账本
 
-首次创建空库启用 WAL，所有连接启用 `foreign_keys=ON`。以 `ledger.py` 的 SCHEMA 为 v1 起点。可写打开时，`schema_v2.upgrade` 在 `BEGIN IMMEDIATE` 内复查两个版本号，给 inventory 加列并创建表、索引与触发器。旧行不重建。同步更新 `schema_version(version)` 和 `PRAGMA user_version` 至 2，外键检查失败或 DDL 异常整笔回滚。未知版本或标记不一致时拒绝。只读查询 v1 时仅升级内存副本，无账本时查询空视图。升级后先重新 scan 校准宿主状态，旧清单的 host_enabled 初值为 NULL。
+首次创建空库启用 WAL，所有连接启用 `foreign_keys=ON`。以 `ledger.py` 的 SCHEMA 为 v1 起点。v1 先经 `schema_v2.upgrade` 增加 inventory.host_enabled、审批和演化表，历史清单的 host_enabled 初值为 NULL，需重新 scan 校准。只读查询 v1 时仅升级内存副本。无账本时查询空视图。v2 可直接只读查询，MCP 打开已有 v2 时也不升至 v3。
+
+v2 的 `UNIQUE(run_id)` 限制每轮一个候选，`UNIQUE(run_id,case_id,arm)` 阻止同题多候选评测，且对照必须绑定候选，无法记录生成前的独立基线。常规可写打开时，`schema_v3.upgrade` 在 `BEGIN IMMEDIATE` 内复核版本，重建 evolution_candidates、eval_executions 及引用候选的 evolve_applies，原列逐行复制，保留历史 candidate_id、回执、审批与回滚链。重建索引和不可变触发器，`schema_version(version)` 和 `PRAGMA user_version` 同步至 3。外键检查或 DDL 失败整笔回滚。未知版本或标记不一致时拒绝。升级后的账本需使用支持 v3 的客户端。
 
 | 表 | 列与约束 |
 | --- | --- |
@@ -85,8 +89,8 @@ args = ["mcp"]
 | profile_applies | apply_id、scope_id、profile、plan_sha256、before_sha256、after_sha256、existed、backup_rel_path、status、created_at、rollback_of。引用原配置方案 |
 | eval_suites | suite_id 与 suite_sha256 均为输入 JSON 原始字节 SHA-256。track 限下述两种，train_count、holdout_count 均为正，created_at 记录首次使用 |
 | evolution_runs | run_id、scope_id、proposal_id、skill_key、base_bundle_sha256、track、suite_id、runner_kind、dry_run、budget_caps_json、budget_used_json、status、gate_verdict、created_at、finished_at、metrics_json。仅批准记录可启动，终态冻结 |
-| evolution_candidates | candidate_id、run_id、parent_bundle_sha256、candidate_bundle_sha256、hypothesis_json、text_change_ratio、size_ratio、gso_lint_json、staged_rel_path、status。单轮一个候选，保留候选来源及判据 |
-| eval_executions | exec_id、run_id、candidate_id、arm、case_id、split、bound_bundle_sha256、passed、unknown_flag、turns、all_tokens、uncached_tokens、wall_ms、receipt_sha256、evidence_level。每项每臂唯一，版本绑定由触发器复查。未决禁止通过 |
+| evolution_candidates | candidate_id、run_id、parent_bundle_sha256、candidate_bundle_sha256、hypothesis_json、text_change_ratio、size_ratio、gso_lint_json、staged_rel_path、status。同轮至多三个候选，至多一个 PROMOTE_READY。hypothesis_json 包含来源、策略、失败计数、改动摘要、入选标记及实际取得的 TRAIN 指标 |
+| eval_executions | exec_id、run_id、candidate_id、arm、case_id、split、bound_bundle_sha256、passed、unknown_flag、turns、all_tokens、uncached_tokens、wall_ms、receipt_sha256、evidence_level。新对照的 candidate_id 为空，按 run、case、arm 共享一份。TRAIN 候选按 candidate_id 区分，整轮 HOLDOUT 只接受一个候选。触发器复查版本绑定和运行状态。未决禁止通过 |
 | evolve_applies | apply_id、candidate_id、skill_key、before_bundle_sha256、after_bundle_sha256、backup_rel_path、status、created_at、rollback_of。引用候选和两份目录摘要，每个候选仅可采用一次 |
 
 审批、套件、候选、逐条执行与两类回执只允许追加。回滚新记 ROLLED_BACK 并以唯一 rollback_of 引用 APPLIED。摘要仍按原采用方向保存。触发器保护应用连接中的更新和删除，不能抵御拥有库文件管理权限的外部篡改。
@@ -108,14 +112,14 @@ MCP 为 UTF-8 行分隔 JSON-RPC 2.0。每帧含换行上限 65,536 字节，超
 | axis_skills_evidence | skill 必填，days 可选。返回分页观测和按当前目录版本绑定的隔离证据 |
 | axis_skills_propose | skillKey、baseBundleSha256、proposalType 必填。类型为 PRUNE、RETIRE、DEDUPLICATE、PROFILE_TOGGLE、EVOLVE_HYPOTHESIS。可选 rationale 限 MANUAL_REVIEW、STATIC_BLOAT、SAME_BUNDLE、SCAFFOLD_NO_SIGNAL、HIGH_METADATA_NO_SIGNAL。仅在事务内比对最新已扫描版本、生成 PENDING，不接受自由文本或审批状态 |
 | axis_skills_profile | profile 可选。只读配置列表或单场景差异 |
-| axis_skills_evolve_status | runId 可选。按时间倒序分页显示裁决、候选、证据计数、预算用量与两种 Token 指标 |
+| axis_skills_evolve_status | runId 可选。每轮返回一项，含 diagnostics、candidates、armTotals、metrics、证据与预算。按时间倒序，必要时缩小页长，按 nextOffset 续读 |
 | axis_skills_profile_plan | profile 必填。分页预览逐项变更，affected 与 planSha256 始终覆盖全计划 |
 
 请求 id 可为整数或 1–128 个可见 ASCII 字符，允许 UUID、冒号和短横线，拒绝控制字符和常见凭据特征。九个工具中只有 propose 可以追加待审提案。没有批准、运行、采用、回滚工具。
 
-`bundleSha256` 用作目录内容标识。`resources` 为 SEP-2640 方向预留的可选资源描述数组，v2 省略。当前只发布 tools 能力，未开放资源读取、Skill 分发、远程安装或任意文件 URI。
+`bundleSha256` 用作目录内容标识。`resources` 为 SEP-2640 方向预留的可选资源描述数组，当前省略。当前只发布 tools 能力，未开放资源读取、Skill 分发、远程安装或任意文件 URI。
 
-桌面只访问默认用户作用域。GET `/api/skills-connect/codex/audit` 和 `/api/skills-connect/proposals` 读取快照及待审清单。GET `/api/skills-connect/evolve/runs` 读取最近五条隔离记录。GET / PUT `/api/skills-connect/mode` 查看或仅提交 mode，保留预算。复用本地 Runtime 会话、Origin、CSRF、响应上限与拒绝未知查询参数的规则。无扫描、审批和宿主改写路由。
+桌面只访问默认用户作用域。GET `/api/skills-connect/codex/audit` 和 `/api/skills-connect/proposals` 读取快照及待审清单。GET `/api/skills-connect/evolve/runs` 读取最近五条隔离记录。CodexAudit 可展开查看基线失败分布、各策略训练分数、入选结果、留出集三臂与两种 Token 的配对变化。GET / PUT `/api/skills-connect/mode` 查看或仅提交 mode，保留预算。复用本地 Runtime 会话、Origin、CSRF、响应上限与拒绝未知查询参数的规则。无扫描、审批和宿主改写路由。
 
 ## 策略与可替换边界
 
@@ -149,7 +153,9 @@ axis-skills profile rollback <applyId>
 
 ## 双轨评测套件
 
-每轮只用一套 UTF-8 JSON。按原始字节冻结 SHA-256，保留套件原件供复算。用例 id 唯一，两种 split 均须非空，拒绝重复的规范化问题与种子组合。候选生成只给旧入口和 TRAIN 提问。评测只给该臂入口、单项问题和沙盒种子，不传 case id、split、预期标签或校验逻辑。三臂分别是 NO_SKILL、BASELINE、CANDIDATE。前者入口为空，后两者绑定重新计算的完整目录摘要。每次独立调用，没有对话历史共享。
+每轮只用一套 UTF-8 JSON。按原始字节冻结 SHA-256，保留套件原件供复算。用例 id 唯一，两种 split 均须非空，拒绝重复的规范化问题与可见种子组合。只改隐藏测试不能构造新的留出样本。修订请求只含固定指令、策略、旧入口与 TRAIN 基线失败摘要。评测请求只给该臂入口、单项问题和可见种子，不传 case id、split、预期标签或校验逻辑。三臂分别是 NO_SKILL、BASELINE、CANDIDATE。前者入口为空，后两者绑定重新计算的完整目录摘要。每次独立调用，没有对话历史共享。
+
+响应必须是一个完整 JSON 对象或单个包住全部响应的代码围栏（无语言或 json）。拒绝前后说明、多个块、重复键、错误类型、多余字段和不合法路径，记 `unknown_flag=1`。只忽略上游协议独立标记的思考块，不从混合正文中猜测结果。
 
 ### TRIGGER_ROUTE
 
@@ -168,7 +174,7 @@ axis-skills profile rollback <applyId>
 
 ### DETERMINISTIC_SANDBOX
 
-每个用例和每个臂都在新的临时目录从相同 seed 复制启动。执行器只返回相对文件名到完整 UTF-8 文本的 `{"files":{}}` 映射。禁止目录逃逸，禁止执行返回的脚本。mock 识别按行书写的 `axis:upper doc`、lower、strip、sort 等固定转换，先读问题指令再读入口指令。可用下例测试在候选末尾增加 `axis:upper doc` 的作用。
+每个用例和每个臂都在新的临时目录从相同 seed 复制启动。执行器只返回相对文件名到完整 UTF-8 文本的 `{"files":{}}` 映射。禁止目录逃逸，返回的文件不能作为命令运行。只有下述 unittest 校验会装入受限的解题函数。mock 识别按行书写的 `axis:upper doc`、lower、strip、sort 等固定转换，先读问题指令再读入口指令。可用下例测试在候选末尾增加 `axis:upper doc` 的作用。
 
 ```json
 {"track":"DETERMINISTIC_SANDBOX","cases":[
@@ -179,14 +185,28 @@ axis-skills profile rollback <applyId>
 ]}
 ```
 
-独立校验器支持存在性、正则匹配、点分 JSON 字段等值、命令退出码和 stdout 精确比对。command 仅允许 read 和 json 两个固定程序，使用隔离 Python 子进程，5 秒超时，不启 shell，不继承凭据。套件与正则由本地操作者提供。该层隔离文件和任务输入，未实现通用不可信代码的 OS 沙箱。
+原校验继续支持 exists、regex、jsonField 配合 equals、command 配合 exitCode 和 stdout。command 只接受 read 和 json 两个固定程序。新增两种检查可放在同一用例的 checks 数组中。
+
+```json
+[
+  {"path":"solution.py","ast_syntax":true},
+  {"path":"tests/test_add.py","unittest":true}
+]
+```
+
+- ast_syntax 解析并编译指定 Python 文件，不运行文件。语法错误判失败。
+- unittest 必须指向该题 seed 内的相对 .py 文件。测试源码不进模型输入，禁止回写，运行前核对原字节。测试可导入 unittest.TestCase 和沙盒顶层模块，如 `from solution import add`，用 test 开头的方法检查纯函数。至少执行一项，不允许跳过。
+- 固定程序通过 `_program` 以 `-I -S -B` 启动，工作目录为临时副本，每次最多 5 秒。只传可用的 SystemRoot 和 WINDIR，不启 shell。解题模块从内存载入，限制 AST、导入和内置函数，用审计钩子拒绝文件、网络和子进程访问。超时和隔离策略拒绝标为未决。仅支持受限 Python 子集，不能当作任意恶意代码的 OS 级沙箱。套件、种子与正则须由本地操作者审查。
 
 ## 受控演化与门控优先级
 
 1. L2 先通过 `axis_skills_propose` 提交 EVOLVE_HYPOTHESIS 或 PRUNE，绑定当前 skillKey、baseBundleSha256。CLI 在同作用域选择待审项。批准仅许可评测。运行前同时检查档位、预算、提案、最新清单与宿主目录实时哈希。
-2. L3 可提交完整 SKILL.md 候选，或由执行器生成。mock 自动生成仅压缩单行描述中的重复词。静态审查借鉴 [SkillOpt](https://arxiv.org/abs/2605.23904) 的文本编辑预算和 [GSO](https://arxiv.org/abs/2609.39148) 的泛化问题分析。阈值为本项目规则。训练专属 ID、私有绝对路径、本机用户名、凭据特征、训练内容断言字面量以及错误入口均触发 REJECT_OVERFIT_LINT。按 SequenceMatcher 对不相等块取两侧较长行数之和，除以两版较大行数并截到 1。超过 0.65 或正文 UTF-8 字节比超过 2.5 触发 REJECT_BLOAT。
-3. L4 先 TRAIN 后 HOLDOUT，三臂独立逐例验收。超时、缺少有效回执、异常或不可核验状态置 unknown_flag=1 且 passed=0，拒绝为 REJECT_UNKNOWN_UNRESOLVED。预算超限另记 STOPPED_BUDGET，禁止晋升。确定性留出集上无技能通过率不低于另两臂，且轮数和两类 Token 均不高于基线时为 RETIRE_RECOMMENDED，只提示复核。其余退步按训练质量有无提升分别为 REJECT_OVERFIT、REJECT_REGRESSION。没有收益或哈希未变化为 REJECT_NO_GAIN。沙盒采用要求严格提升留出通过率。只有 PROMOTE_READY 允许进入暂存区。
-4. `--dry-run` 仅限 mock，保存模拟裁决，不创建可采用暂存目录。常规通过时在 `<数据库名>.assets/stage/<candidateId>` 保存完整副本。diff 披露文件名、增删行数、词法变化、改动比、膨胀比、原因码与目录摘要，正文只在本地受管目录审阅。采用前精确匹配候选目录哈希与实时父版本，原目录完整备份到 backups 下并核验。v2 唯一允许的变化是 SKILL.md，因此先预测替换单文件后的完整目录哈希，再以同卷 os.replace 原子切换该文件，伴生文件保持原位。回滚复查当前与备份的完整哈希，拒绝外部漂移。文件替换和 SQLite 提交分属两个系统，常规提交失败仅在字节未再变化时补偿。进程强杀后的中间状态须人工核验，禁止盲重放。
+2. 预留整轮预算。自动模式先检查旧入口，再运行一次 TRAIN 的 BASELINE。只汇总症状、次数和固定解释，包括 MISSED_TRIGGER、FALSE_POSITIVE、WRONG_ROUTE、CHECK_FAILED、PARSE_ERROR 和 UNVERIFIED。不将题目、种子、用例编号、正则、断言、路径或 HOLDOUT 内容作为修订反馈。无法核实用量时立即停止。
+3. `--candidates N` 默认 1，允许 1 至 3。依次采用 surgical_fix（局部修订）、trigger_precision（收紧触发和路由）、compact_generalize（精简泛化）。mock 只做描述去重与空行压缩，可能产生同内容候选。生成入口允许裸 Markdown 或单个外层围栏（无语言、md 或 markdown），必须通过 frontmatter 且保留原 name。`--candidate-file` 只接受一个完整入口，跳过模型修订，先审查再评测。
+4. 静态审查借鉴 [SkillOpt](https://arxiv.org/abs/2605.23904) 的文本编辑预算和 [GSO](https://arxiv.org/abs/2609.39148) 的泛化问题分析。阈值为本项目规则。训练专属 ID、私有绝对路径、本机用户名、凭据特征、训练内容断言字面量以及错误入口均触发 REJECT_OVERFIT_LINT。按 SequenceMatcher 对不相等块取两侧较长行数之和，除以两版较大行数并截到 1。超过 0.65 或正文 UTF-8 字节比超过 2.5 触发 REJECT_BLOAT。
+5. 共享一次 TRAIN 对照。静态审查通过的候选逐一测 TRAIN。候选或对照有未决，或候选相对基线在通过率、适用的召回率、误触发率、路由准确率任一项退步，都不能入选。在剩余候选中按通过率、适用的路由质量（高召回、低误触发、高路由准确率）、较低元数据估算、较小改动比依次比较，完全同分取生成顺序在前者。合格落选记 TRAIN_NOT_SELECTED。
+6. 没有胜者就不请求 HOLDOUT。否则锁定一个胜者，在 HOLDOUT 分别运行 NO_SKILL、BASELINE、CANDIDATE 各一次。失败、未决或退步都不再换候选。锁定范围为本轮 runId，跨轮重用留出集仍需实验者管控。超时、缺少有效回执、异常或不可核验状态置 unknown_flag=1 且 passed=0，相关配对拒绝为 REJECT_UNKNOWN_UNRESOLVED。预算超限另记 STOPPED_BUDGET，禁止晋升。确定性留出集上无技能通过率不低于另两臂，且轮数和两类 Token 均不高于基线时为 RETIRE_RECOMMENDED，只提示复核。其余退步按训练质量有无提升分别为 REJECT_OVERFIT、REJECT_REGRESSION。没有收益或哈希未变化为 REJECT_NO_GAIN。沙盒采用要求严格提升留出通过率。只有 PROMOTE_READY 允许进入暂存区。
+7. `--dry-run` 仅限 mock，保存模拟裁决，不创建可采用暂存目录。常规通过时在 `<数据库名>.assets/stage/<candidateId>` 保存完整副本。diff 披露文件名、增删行数、词法变化、改动比、膨胀比、原因码与目录摘要，正文只在本地受管目录审阅。采用前精确匹配候选目录哈希与实时父版本，原目录完整备份到 backups 下并核验。唯一允许的变化仍是 SKILL.md，因此先预测替换单文件后的完整目录哈希，再以同卷 os.replace 原子切换该文件，伴生文件保持原位。回滚复查当前与备份的完整哈希，拒绝外部漂移。文件替换和 SQLite 提交分属两个系统，常规提交失败仅在字节未再变化时补偿。进程强杀后的中间状态须人工核验，禁止盲重放。
 
 ```powershell
 axis-skills scan
@@ -194,6 +214,7 @@ axis-skills proposal list
 axis-skills proposal approve <proposalId>
 axis-skills mode set EVOLVE_SKILL --max-calls 60 --max-tokens 150000 --max-cost-micros 0
 axis-skills mode get
+axis-skills evolve run --proposal <proposalId> --suite suite.json --runner mock --candidates 3 --dry-run
 axis-skills evolve run --proposal <proposalId> --suite suite.json --runner mock --candidate-file candidate.md --dry-run
 axis-skills evolve run --proposal <proposalId> --suite suite.json --runner mock --candidate-file candidate.md
 axis-skills evolve status <runId>
@@ -204,10 +225,24 @@ axis-skills evolve rollback <applyId>
 
 拒绝使用 `axis-skills proposal reject <proposalId>`。不指定 runId 时 status 按时间倒序列出，支持 --offset。CLI 退出 0 表示操作完成，评测结果以 gateVerdict 和 staged 为准，参数、作用域或审批无效退出 1。
 
+### 状态与证据
+
+`evolve status`、`axis_skills_evolve_status` 与桌面查询按 runId 聚合，均不返回原始问题、模型输出、密钥或代理地址。
+
+| 字段 | 口径 |
+| --- | --- |
+| diagnostics | 基线 TRAIN 失败计数。未生成候选时仍保留已取得的诊断 |
+| candidates | 按生成顺序列出 candidateId、目录摘要、strategy、selected、train、verdict、lint 与 staged。历史无策略记录标 legacy。selected 只表明入选留出集 |
+| metrics | TRAIN 与 HOLDOUT 的逐臂结果。候选臂仅指胜者。没有完整留出集时省略 HOLDOUT |
+| armTotals | 汇总各臂实际执行次数、通过、未决、两类 Token 与轮次。候选臂包括所有参评候选，分母可与对照不同，不用于配对增益 |
+| evidence | E3 包含全部评测行，E4 排除未决。只有胜者与共享对照形成的完整无未决配对可到 E5，落选候选最多 E4 |
+
 ## 执行器及预算
 
-mock 按词法计算输入与输出，花费为零。HTTP 须显式选择 `--runner openai` 或 `--runner anthropic`，提供 `--base-url`（含版本前缀）、`--model`、`--micros-per-token`（单 Token 微美元保守上界）。非本机要求 HTTPS 和正单价。仅从进程的 OPENAI_API_KEY 或 ANTHROPIC_API_KEY 取密钥，无重定向与自动重试。默认 --timeout 30 秒，--max-output 2048。外部运行会发送技能入口、提问及需要的文件种子，应由操作者事先核准材料和端点。
+mock 按词法计算输入与输出，花费为零。HTTP 须显式选择 `--runner openai` 或 `--runner anthropic`，提供 `--base-url`（含版本前缀）、`--model`、`--micros-per-token`（单 Token 微美元保守上界）。非本机要求 HTTPS 和正单价。仅从进程的 OPENAI_API_KEY 或 ANTHROPIC_API_KEY 取密钥，无重定向与自动重试。默认 --timeout 30 秒，--max-output 2048。`--temperature` 取 0.0 到 1.0（含端点），默认 0.0，写入两类 HTTP 请求体。外部运行会发送技能入口、提问及需要的文件种子，应由操作者事先核准材料和端点。
 
-预检核算三倍用例数及可选生成调用，HTTP 按提示 UTF-8 字节数加 64 与输出上限预留，生成后用实际候选再核一次。每次请求前检查剩余额度，返回后累计实测 usage。costMicros 按配置上界计算，不代表供应商账单。服务端若报超额会立即停机，已经发出的单次请求无法撤销。无可靠用量时标 usageUnknown，停止继续请求，不把未知解读为零开销。
+默认用 `ProxyHandler({})` 直连，忽略系统代理。仅当显式传入 `--proxy http://127.0.0.1:<port>` 时经本机代理。主机只允许 127.0.0.1、localhost（固定映射至 127.0.0.1）或 [::1]，端口 1 至 65535。仅支持 http 代理，不接受用户信息、路径、查询串和片段。代理仅驻留进程内，不进入账本、日志或回执。HTTPS 目标通过 CONNECT 建立隧道，失败不绕过代理重试。
 
-[OpenAI Chat Completions](https://developers.openai.com/api/docs/guides/prompt-caching) 的 prompt_tokens 已含缓存部分，先扣去 prompt_tokens_details 里的 cached_tokens 与 cache_write_tokens 得 input。[Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 的 input_tokens、cache_read_input_tokens、cache_creation_input_tokens 分列。两者统一为全量上下文与输出 Token `input + cache_read + cache_creation + output` 和非缓存计费 Token `input + output`。分臂指标不含生成调用，预算账单包含生成调用。Rust 换芯必须保留相同的计量、裁决、拒绝路径、计划规范化与备份兼容性。
+设 T 为 TRAIN 题数、H 为 HOLDOUT 题数。自动生成 N 个候选的调用上界为 `N + (2 + N) × T + 3 × H`，指定文件为 `3 × (T + H)`。首个请求前按最坏路径核对调用、全量 Token 和成本三项硬上限，预检超额记 STOPPED_BUDGET，发送零请求。HTTP 每次预留提示 UTF-8 字节数、64 的封装余量和输出上限。修订提示按完整诊断词表估算，每次代入未知候选时另预留 `min(2 MiB, 4 × max_output)` 字节的 JSON 转义后内容，超过该限额的候选在评测前拦截。每次请求前检查剩余额度，返回后累计实测 usage。costMicros 按配置上界计算，不代表供应商账单。服务端若报超额会立即停机，已经发出的单次请求无法撤销。无可靠用量时标 usageUnknown，停止继续请求，不把未知解读为零开销。
+
+[OpenAI Chat Completions](https://developers.openai.com/api/docs/guides/prompt-caching) 的 prompt_tokens 已含缓存部分，先扣去 prompt_tokens_details 里的 cached_tokens 与 cache_write_tokens 得 input。缺失或为 null 的详情按无已报告缓存处理。[Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 的 input_tokens、cache_read_input_tokens、cache_creation_input_tokens 分列。响应按原顺序拼接所有 text 块，跳过 thinking 块。两者统一为全量上下文与输出 Token `input + cache_read + cache_creation + output` 和非缓存计费 Token `input + output`。分臂指标不含生成调用，预算账单包含生成调用。Rust 换芯必须保留相同的计量、裁决、拒绝路径、计划规范化与备份兼容性。
