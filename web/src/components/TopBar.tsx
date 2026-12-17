@@ -1,7 +1,7 @@
 /**
  * Workbench top bar: workspace context, permission status and shell actions.
  */
-import { Menu, PanelRight, Search, SquarePen } from 'lucide-react';
+import { Menu, PanelRight, PanelRightOpen, Search, SquarePen } from 'lucide-react';
 import type { PermissionMode } from '@axis/protocol';
 import type { Route } from '../hooks/useHashRoute';
 import { PermissionChip } from './PermissionChip';
@@ -16,11 +16,12 @@ export interface TopBarProps {
   onNewTask: () => void;
   onOpenPalette: () => void;
   onOpenDrawer: () => void;
+  onCompanion?: () => void;
 }
 
 export function TopBar({
   route, workspaceName, mode, reviewOpen, reviewAvailable,
-  onToggleReview, onNewTask, onOpenPalette, onOpenDrawer,
+  onToggleReview, onNewTask, onOpenPalette, onOpenDrawer, onCompanion,
 }: TopBarProps) {
   return (
     <header className="topbar">
@@ -52,6 +53,9 @@ export function TopBar({
         <button className="icon-button" aria-label="新任务" title="新任务" onClick={onNewTask}>
           <SquarePen size={16} aria-hidden />
         </button>
+        {onCompanion && <button className="icon-button" aria-label="切换到侧边栏模式" title="切换到侧边栏模式" onClick={onCompanion}>
+          <PanelRightOpen size={16} aria-hidden />
+        </button>}
         {reviewAvailable && <button
           className="icon-button"
           aria-label="切换审查面板"

@@ -3,7 +3,7 @@
  * hash-routed views + status bar, connection banner, bootstrap gate, toasts and
  * a ⌘K command palette. Work is the single primary surface (chat is folded in).
  */
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import { LoaderCircle } from 'lucide-react';
 import type { Session } from '@axis/protocol';
@@ -33,6 +33,7 @@ import './styles/app.css';
 import './styles/chat.css';
 
 const SIDEBAR_COLLAPSED_KEY = 'axis.sidebar.collapsed.v1';
+const Companion = lazy(() => import('./views/companion/Companion'));
 const CommandPalette = lazy(() => import('./components/CommandPalette').then(module => ({ default: module.CommandPalette })));
 const HalftoneCloudCanvas = lazy(() => import('./components/HalftoneCloudCanvas').then(module => ({ default: module.HalftoneCloudCanvas })));
 const SettingsView = lazy(() => import('./views/settings/SettingsView').then(module => ({ default: module.SettingsView })));
@@ -78,6 +79,26 @@ function Shell() {
   const toast = useToast();
   const reduce = useReducedMotion();
 
+  const desktop = getAxisDesktop();
+  const [companion, setCompanion] = useState(() => !desktop && new URLSearchParams(window.location.search).get('windowMode') === 'sidebar');
+  const [pinned, setPinned] = useState(true);
+  useEffect(() => {
+    if (!desktop?.getWindowMode) return;
+    let changed = false;
+    const unsubscribe = desktop.onWindowModeChange((mode, pin) => {
+      changed = true;
+      setCompanion(mode === 'sidebar');
+      setPinned(pin);
+    });
+    void Promise.all([desktop.getWindowMode(), desktop.getAlwaysOnTop()]).then(([mode, pin]) => {
+      if (!changed) { setCompanion(mode === 'sidebar'); setPinned(pin); }
+    });
+    return () => { changed = true; unsubscribe(); };
+  }, [desktop]);
+  const changeMode = (narrow: boolean) => {
+    if (desktop) void desktop.setWindowMode(narrow ? 'sidebar' : 'workbench');
+    else setCompanion(narrow);
+  };
   const [selection, setSelection] = useState<WorkSelection | null>(null);
   const [workspaceChoice, setWorkspaceChoice] = useState<string | null>(null);
   const [threadSession, setThreadSession] = useState<Session | null>(null);
@@ -200,7 +221,7 @@ function Shell() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.defaultPrevented || e.isComposing) return;
+      if (companion || e.defaultPrevented || e.isComposing) return;
       if (e.key === 'Escape') {
         if (e.repeat) return;
         if (paletteOpen) setPaletteOpen(false);
@@ -224,7 +245,7 @@ function Shell() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [drawerOpen, hasWorkSelection, paletteOpen, toggleReview, toggleSidebarCollapsed]);
+  }, [companion, drawerOpen, hasWorkSelection, paletteOpen, toggleReview, toggleSidebarCollapsed]);
 
   // Server-side warnings/errors surface as toasts.
   useSocketEvent((e) => {
@@ -296,7 +317,17 @@ function Shell() {
     );
   }
 
-  return (
+  return <>
+    {companion && <Suspense fallback={<div className="boot-screen">正在打开侧边栏…</div>}>
+      <Companion workspaces={workspaces} selected={contextWorkspaceId} theme={theme}
+        onWorkspace={changeWorkspace} profileId={state.settings.defaultProfileId}
+        pinned={pinned} onPin={desktop ? () => void desktop.setAlwaysOnTop(!pinned) : undefined}
+        onFull={(session) => {
+          if (session) { handleSessionCreated(session); navigate('work'); }
+          changeMode(false);
+        }} />
+    </Suspense>}
+    <Activity mode={companion ? 'hidden' : 'visible'}>
     <div className="shell" ref={shellRef}>
       {showClouds && (
         <Suspense fallback={null}>
@@ -341,6 +372,7 @@ function Shell() {
           reviewOpen={reviewOpen}
           reviewAvailable={hasWorkSelection}
           onToggleReview={toggleReview}
+          onCompanion={() => changeMode(true)}
           onNewTask={handleNewTask}
           onOpenPalette={() => setPaletteOpen(true)}
           onOpenDrawer={() => setDrawerOpen(true)}
@@ -405,5 +437,6 @@ function Shell() {
         </Suspense>
       )}
     </div>
-  );
+    </Activity>
+  </>;
 }

@@ -153,6 +153,11 @@ export class HttpAxisClient implements AxisClient {
     switch (method) {
       case 'workspace.list':
         return this.assignWorkspaces((await this.get(`${AGENT}/state`)).workspaces);
+      case 'companion.read':
+        return this.get(`${workspaceRoute(text(params.workspaceId))}/companion`);
+      case 'companion.decide':
+        return this.post(`${workspaceRoute(text(params.workspaceId))}/turns/${enc(text(params.taskId))}/dispatch-decision`,
+          { approvalId: params.approvalId, decision: params.decision });
       case 'workspace.sources': {
         const state = await this.get(`${AGENT}/state`);
         const workspace = array(state.workspaces).map(object).find(row => row.id === params.workspaceId);
@@ -331,7 +336,9 @@ export class HttpAxisClient implements AxisClient {
           ['path', 'sheet', 'startRow', 'rowCount', 'startPage', 'endPage', 'memberPath']));
       case 'fs.search':
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/files/search`, params, ['q']));
-      case 'git.status': case 'git.diff': case 'git.branch': case 'git.compare': case 'git.log': {
+      case 'git.status':
+        return this.get(`${workspaceRoute(text(params.workspaceId))}/git/status?optional=1`);
+      case 'git.diff': case 'git.branch': case 'git.compare': case 'git.log': {
         return this.get(withQuery(`${workspaceRoute(text(params.workspaceId))}/git/${method.slice(4)}`, params,
           ['path', 'staged', 'base', 'limit']));
       }

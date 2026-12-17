@@ -3,7 +3,7 @@ import { RefreshCw } from 'lucide-react';
 import { useSocket } from '../../hooks/useSocket';
 
 type Entry = { name: string; metadataTokens: number; sourceAlias: string };
-type Audit = {
+export type Audit = {
   days: number;
   summary: Record<string, number>;
   coverage: { logFiles: number; skippedLines: number };
@@ -12,10 +12,10 @@ type Audit = {
   zombies: Entry[];
   top15: Entry[];
 };
-type Queue = { items: { skillKey: string; proposalType: string; id: number }[] };
+export type Queue = { items: { skillKey: string; proposalType: string; id: number }[] };
 
 type Result = { passed: number; count: number; allTokens: number; uncachedTokens: number };
-type Evaluation = {
+export type Evaluation = {
   runId: string; name: string; track: string; runnerKind: string; dryRun: boolean;
   gateVerdict: string | null; status: string; evidence: { E3: number; E4: number; E5: number; unknown: number };
   metrics: { HOLDOUT?: Record<'NO_SKILL' | 'BASELINE' | 'CANDIDATE', Result> };

@@ -51,6 +51,8 @@ def _read_fields(tail):
             return {'path', 'sheet', 'startRow', 'rowCount', 'startPage', 'endPage', 'memberPath'}
         if suffix == ['files', 'raw']:
             return {'path', 'sha256'}
+        if suffix == ['git', 'status']:
+            return {'optional'}
         if suffix == ['git', 'diff']:
             return {'path', 'staged'}
         if suffix == ['git', 'compare']:
@@ -185,7 +187,15 @@ def read(service,tail,raw_query=''):
                 params['staged'] = params['staged'] == 'true'
             if tail[3] == 'log':
                 params['limit'] = query_integer(values, 'limit', 20, 1, 100)
-            return user_git(service, wid, tail[3], params)
+            optional = params.pop('optional', '0')
+            if optional not in ('0','1'):
+                raise ApiError('INVALID_QUERY', '可选查询参数无效。')
+            try:
+                return user_git(service, wid, tail[3], params)
+            except ApiError as error:
+                if optional == '1' and error.code == 'GIT_REPOSITORY_REQUIRED':
+                    return {'available':False, 'code':error.code}
+                raise
         if tail[2:]==['execution']:
             return {'policy':service.execution.public_policy(wid),'environment':service.execution.runner.status()}
         if tail[2:]==['evolution']:
