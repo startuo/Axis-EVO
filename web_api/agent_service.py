@@ -43,6 +43,7 @@ from .agent_instructions import AgentInstructions
 from .agent_fileops import MUTATIONS, TEXT_EDITS, paths as mutation_paths
 from .schemas import ApiError, strict_json, no_redirected_parents
 
+DISPATCH_BLOCKED_TOOLS = frozenset(('run_command', 'browser_read', 'browser_snapshot'))
 MAX_ROUNDS=DEFAULT_BUDGET['maxRounds']
 MAX_CALLS=DEFAULT_BUDGET['maxToolSteps']
 MAX_TURN_SECONDS=1200
@@ -174,7 +175,7 @@ class AgentService:
                     logging.getLogger(__name__).warning('Automatic context checkpoint unavailable: %s',
                         type(error).__name__)
         if (status=='COMPLETED' and not basis and not turn['payload'].get('evaluation')
-                and not turn['payload'].get('sideChat')
+                and not turn['payload'].get('sideChat') and not turn['payload'].get('dispatch')
                 and turn['payload'].get('command') not in READ_ONLY_COMMANDS):
             from .agent_monitor import monitor
             try:
@@ -741,7 +742,7 @@ class AgentService:
                     + canonical(contract)})
             catalog=self.tools.catalog()
             if turn['payload'].get('dispatch'):
-                catalog = [tool for tool in catalog if tool['function']['name'] not in ('run_command','browser_read','browser_snapshot')]
+                catalog = [tool for tool in catalog if tool['function']['name'] not in DISPATCH_BLOCKED_TOOLS]
             workspace = self.workspaces.get(wid)
             enabled = not side_chat and memory_enabled(workspace,evaluation)
             if side_chat:
@@ -896,18 +897,6 @@ class AgentService:
                     name=call['function']['name']
                     browser_context |= name in ('browser_read', 'browser_snapshot')
                     args=strict_json(call['function']['arguments'],40*1024)
-                    if turn['payload'].get('dispatch'):
-                        if name in ('run_command', 'browser_read', 'browser_snapshot'):
-                            fail('DISPATCH_TOOL_DENIED', '委派不允许执行命令或访问浏览器。', 403)
-                        if name in MUTATIONS:
-                            # Never hold the execution lock or commit a write intent while waiting.
-                            self.tools.validate(name,args)
-                            self.workspaces.resolver(wid,write=True)
-                            self.approvals.wait(self, turn, name, mutation_paths(name,args),
-                                                digest({'tool':name,'arguments':args}))
-                            if time.monotonic() >= deadline:
-                                self._finish(turn,'LIMIT_REACHED','TURN_DEADLINE')
-                                return
                     result=self._call(turn,call['id'],name,args)
                     messages.append(tool_result_message(call['id'], result))
                     if result['status']=='UNKNOWN':
@@ -1187,7 +1176,19 @@ class AgentService:
         tid,wid=turn['id'],turn['workspaceId']
         mutating=name in MUTATIONS
         fingerprint=digest({'tool':name,'arguments':args})
+        if turn['payload'].get('dispatch'):
+            if name in DISPATCH_BLOCKED_TOOLS:
+                fail('DISPATCH_TOOL_DENIED', '委派不允许执行命令或访问浏览器。', 403)
+            if mutating:
+                # No intent while waiting. The original admission checks run under the
+                # execution lock afterwards, including any changes since the decision.
+                self.tools.validate(name,args)
+                self.workspaces.resolver(wid,write=True)
+                self.approvals.wait(self, turn, name, mutation_paths(name,args), fingerprint,
+                                    overwrite=args.get('expectedSha256') is not None)
         with self._lock:
+            if mutating and turn['payload'].get('dispatch') and time.monotonic() >= self._deadlines[tid]:
+                fail('APPROVAL_EXPIRED', '已超过本轮执行时限。', 409)
             if self._cancelled(turn):
                 return {'status':'REJECTED','code':'SOURCE_AUTHORITY_CHANGED' if self._sources_changed(turn) else 'CANCELLED'}
             if self.workspaces.get(wid)['revision']!=turn['payload']['workspaceRevision']:

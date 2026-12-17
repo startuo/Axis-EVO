@@ -73,7 +73,8 @@ def dispatch(directory, req, ready):
     if "id" not in req:
         return None
     identity, method, params = req["id"], req["method"], req.get("params", {})
-    if type(params) is not dict or req.keys() - {"jsonrpc","method","params","id"}:
+    if (type(params) is not dict or req.keys() - {"jsonrpc","method","params","id"}
+            or "_meta" in params and type(params["_meta"]) is not dict):
         return error(-32602, "Invalid params", identity)
     if method == "initialize" and not ready:
         version = params.get("protocolVersion")

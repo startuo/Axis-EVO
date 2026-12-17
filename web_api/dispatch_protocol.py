@@ -7,7 +7,7 @@ from pathlib import Path
 import re
 import stat
 
-from .schemas import strict_json
+from .schemas import no_redirected_parents, strict_json
 
 FRAME = 65536
 DISCOVERY = "dispatch-bridge.json"
@@ -76,6 +76,7 @@ def alive(pid):
 
 def discover(directory: Path):
     path = directory / DISCOVERY
+    no_redirected_parents(path)
     info = path.lstat()
     if (not stat.S_ISREG(info.st_mode) or info.st_size > 8192
             or getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT
@@ -83,7 +84,7 @@ def discover(directory: Path):
         raise ValueError
     record = strict_json(path.read_bytes(), 8192)
     if (type(record) is not dict or record.keys() != {"version","origin","pid","startedAt","token"}
-            or type(record["token"]) is not str or record["version"] != 1):
+            or type(record["token"]) is not str or type(record["version"]) is not int or record["version"] != 1):
         raise ValueError
     if os.name == "nt":
         if not record["token"].startswith("dpapi:"):

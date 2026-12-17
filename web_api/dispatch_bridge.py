@@ -20,18 +20,23 @@ def _clean(service, value, limit=1200):
     except ApiError:
         return "[redacted]"
     value = re.sub(r"(?i)(?:[a-z]:[\\/]|\\\\|/(?:home|Users|root)/)\S+|"
-                   r"\b(?:token|secret|password|api[_ -]?key|authorization)\s*[:=]\s*\S+|"
+                   r"""\b(?:token|secret|password|api[_ -]?key|authorization)["']?\s*[:=]\s*(?:bearer\s+)?\S+|"""
                    r"\b(?:gh[pousr]_|github_pat_|xox[baprs]-|AKIA)[\w-]{6,}", "[redacted]", value)
     return public_text(value, limit)
 
 
-def _progress(service, row, *, local=False, result=False):
+def _progress(service, row, *, facts=None, result=False):
     tid = row["id"]
     info = row["payload"].get("dispatch", {})
     pending = service.approvals.current(tid)
-    terminal = service.store.records("terminal", parent_id=tid, limit=1)
-    last = terminal[0]["payload"] if terminal else {}
+    if facts is None:
+        terminal = service.store.records("terminal", parent_id=tid, limit=1)
+        last = terminal[0]["payload"] if terminal else {}
+    else:
+        last = facts.get("terminal", {})
     state = last.get("status")
+    if state:
+        pending = None
     status = {"UNKNOWN":"HALTED_UNKNOWN", "BLOCKED":"FAILED", "LIMIT_REACHED":"FAILED"}.get(state, state)
     if not status:
         status = "AWAITING_APPROVAL" if pending else "RUNNING"
@@ -39,26 +44,31 @@ def _progress(service, row, *, local=False, result=False):
         raise ApiError("TASK_NOT_FINISHED", "任务尚未结束。", 409)
     values = {"taskId":tid, "workspaceId":row["workspaceId"], "conversationId":row["parentId"],
               "status":status, "origin":info.get("origin", "workbench"),
-              "clientLabel":info.get("clientLabel"), "createdAt":row["createdAt"],
+              "clientLabel":_clean(service, info.get("clientLabel"), 40) or None, "createdAt":row["createdAt"],
               "requiresApproval":bool(pending), "approval":None}
     if pending:
-        values["approval"] = pending if local else {
+        values["approval"] = pending if facts is not None else {
             "tool":pending["tool"], "risk":pending["risk"],
             "paths":[_clean(service, p, 512) for p in pending["paths"]]}
-    recent = service.store.records(parent_id=tid, limit=1)
-    values["phase"] = ("human_review" if pending else
-                       "terminal" if state else recent[0]["kind"] if recent else "queued")
-    if local:
+    if facts is not None:
         values["title"] = info.get("title") or row["payload"]["prompt"][:80]
-    if result or local:
+        values["receipt"] = {"code":last.get("code")}
+        artifacts = facts["artifacts"]
+    else:
+        recent = service.store.records(parent_id=tid, limit=1)
+        values["phase"] = ("human_review" if pending else
+                           "terminal" if state else recent[0]["kind"] if recent else "queued")
+        if not result:
+            return values
+        artifacts = service.store.records("artifact", parent_id=tid)
         receipts = service.store.records("tool_result", parent_id=tid)
         values["receipt"] = {"code":last.get("code"), "basis":last.get("completionBasis"),
                              "calls":len(receipts), "successful":sum(
                                  r["payload"]["status"] == "SUCCESS" for r in receipts)}
-        values["summary"] = _clean(service, last.get("answer"))
-        values["artifacts"] = [{"path":_clean(service, a["payload"]["path"], 512),
-                                "sizeBytes":a["payload"]["sizeBytes"], "sha256":a["payload"]["sha256"]}
-                               for a in service.store.records("artifact", parent_id=tid)]
+    values["summary"] = _clean(service, last.get("answer"))
+    values["artifacts"] = [{"path":_clean(service, a["payload"]["path"], 512),
+                            "sizeBytes":a["payload"]["sizeBytes"], "sha256":a["payload"]["sha256"]}
+                           for a in artifacts]
     return values
 
 
@@ -68,9 +78,22 @@ def companion_tasks(service, wid):
     if workspace.get("internalEvaluation"):
         raise ApiError("WORKSPACE_UNAVAILABLE", "工作区不可用。", 404)
     rows = service.store.records("turn", workspace_id=wid, limit=24)
+    # A single indexed read for this page, including the terminal and its artifacts.
+    page = {row["id"]:{"artifacts":[]} for row in rows}
+    if page:
+        placeholders = ",".join("?" for _ in page)
+        with service.store.connect() as db:
+            for raw in db.execute(f"""SELECT * FROM agent_records WHERE kind IN ('terminal','artifact')
+                    AND workspace_id=? AND parent_id IN ({placeholders}) ORDER BY seq""", (wid, *page)):
+                event = service.store._decode(raw)
+                facts = page[event["parentId"]]
+                if event["kind"] == "terminal":
+                    facts["terminal"] = event["payload"]
+                else:
+                    facts["artifacts"].append(event)
     sources = workspace["sources"]
     return {"sources":[{"name":s["name"],"kind":s["kind"]} for s in sources if s["enabled"]],
-            "tasks":[_progress(service, row, local=True) for row in reversed(rows)
+            "tasks":[_progress(service, row, facts=page[row['id']]) for row in reversed(rows)
                      if not row["payload"].get("evaluation") and not row["payload"].get("sideChat")]}
 
 
@@ -80,21 +103,22 @@ class DispatchBridge:
             raise ValueError("Loopback required")
         self.path = Path(directory) / DISCOVERY
         no_redirected_parents(self.path)
+        if any((parent / ".git").exists() for parent in self.path.absolute().parents):
+            raise ValueError("Choose a desktop state directory outside version control")
         self.service = service
         self._reviewer = reviewer
         self._token = secrets.token_hex(32)
         self._record = discovery_bytes({"version":1, "origin":origin, "pid":os.getpid(),
                                         "startedAt":datetime.now(timezone.utc).isoformat(), "token":self._token})
-        with NamedTemporaryFile(dir=directory, delete=False) as temp:
-            try:
+        temp = NamedTemporaryFile(dir=directory, delete=False)
+        try:
+            with temp:
                 temp.write(self._record)
                 temp.flush()
                 os.fsync(temp.fileno())
-                temp.close()
-                os.replace(temp.name, self.path)
-            finally:
-                temp.close()
-                Path(temp.name).unlink(missing_ok=True)
+            os.replace(temp.name, self.path)
+        finally:
+            Path(temp.name).unlink(missing_ok=True)
 
     def close(self):
         self._token = self._reviewer = None

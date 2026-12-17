@@ -15,12 +15,12 @@ class DispatchApprovals:
             item = self.pending.get(tid)
             return item["summary"] if item and not item.get("decision") else None
 
-    def wait(self, service, turn, tool, paths, fingerprint):
+    def wait(self, service, turn, tool, paths, fingerprint, *, overwrite):
         tid, wid = turn["id"], turn["workspaceId"]
         with self.condition:
             event = service.store.append("dispatch_request", {
                 "tool": tool, "paths": paths, "fingerprint": fingerprint,
-                "risk": "high" if tool in ("delete_file", "move_file") else "write",
+                "risk": "high" if overwrite or tool in ("delete_file", "move_file") else "write",
             }, wid, tid)
             item = {"summary": {"id": event["id"], **event["payload"]}, "workspaceId": wid}
             self.pending[tid] = item
