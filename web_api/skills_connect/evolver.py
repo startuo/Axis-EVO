@@ -131,6 +131,12 @@ def _preflight(suite, runner, old, strategies, supplied):
             count += runner.estimate(_prompt(old, strategy, worst))
             if mock:
                 count += tokens(old)
+    route_output = (max(
+        tokens('{"trigger": false, "route": null}'),
+        *(tokens(json.dumps({"trigger": True, "route": p}))
+          for text in (old, supplied or "")
+          for p in re.findall(r"references/[\w./-]+\.md", text)),
+    ) if mock and suite["track"] == "TRIGGER_ROUTE" else 0)
     for case in suite["cases"]:
         empty = evaluator.prompt_for(suite["track"], case, "")
         base = evaluator.prompt_for(suite["track"], case, old)
@@ -144,9 +150,9 @@ def _preflight(suite, runner, old, strategies, supplied):
             cost = runner.estimate(empty) + bound
         count += runner.estimate(empty) + runner.estimate(base) + copies*cost
         if mock:
-            # A route is a substring of the skill. The mock file transforms never
-            # add files; account for case expansion, JSON escapes and separators.
-            output = (32 + max(len(json.dumps(old)), len(json.dumps(supplied or ""))) if suite["track"] == "TRIGGER_ROUTE"
+            # TRIGGER_ROUTE emits only {"trigger", "route"} for a matched reference path;
+            # sandbox transforms never add files, so bound case expansion and JSON escapes.
+            output = (route_output if suite["track"] == "TRIGGER_ROUTE"
                       else 32 + 6*len(json.dumps(evaluator.visible_seed(case)).encode()))
             count += (copies+2)*output
         runner.reserve(calls, count)
