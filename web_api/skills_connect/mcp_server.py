@@ -135,7 +135,7 @@ def dispatch(db, scope, req, ready, roots=None):
     if method == "initialize" and not ready:
         version = p.get("protocolVersion")
         result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
-                  "serverInfo": {"name": "axis-skills", "version": "2.5.0"},
+                  "serverInfo": {"name": "axis-skills", "version": "2.6.0"},
                   "capabilities": {"tools": {"listChanged": False}}}
     elif method == "ping":
         result = {}

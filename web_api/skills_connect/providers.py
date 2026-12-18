@@ -5,9 +5,11 @@ import json
 import math
 import os
 import re
+import subprocess
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
+from . import codex_cli
 from .auditor import tokens
 from .managed import require
 
@@ -51,6 +53,14 @@ def _opt_int(mapping, key):
 
 
 def usage(kind, data):
+    if kind == "codex-cli":
+        # Codex includes cached tokens in its input count. Only explicit null
+        # (or an omitted optional cache count) denotes zero.
+        require("input_tokens" in data and "output_tokens" in data)
+        total = _opt_int(data, "input_tokens")
+        cached = _opt_int(data, "cached_input_tokens")
+        require(type(total) is int and type(cached) is int and 0 <= cached <= total <= 2**31)
+        return Usage(total-cached, _opt_int(data, "output_tokens"), cached)
     if kind == "anthropic":
         return Usage(data["input_tokens"], data["output_tokens"],
                      _opt_int(data, "cache_read_input_tokens"),
@@ -72,8 +82,11 @@ def loopback_proxy(value):
 
 
 class Runner:
-    def __init__(self, kind, caps, *, base_url=None, model=None, timeout=30, micros_per_token=None,
-                 max_output=2048, proxy=None, temperature=0.0):
+    def __init__(self, kind, caps, *, base_url=None, model=None, timeout=None, micros_per_token=None,
+                 max_output=2048, proxy=None, temperature=0.0, codex_bin=None):
+        require(codex_bin is None or kind == "codex-cli")
+        if timeout is None:
+            timeout = 120 if kind == "codex-cli" else 30
         require(type(temperature) in (float, int) and 0 <= temperature <= 1)
         self.temperature = float(temperature)
         self.proxy = loopback_proxy(proxy) if proxy is not None else None
@@ -81,17 +94,27 @@ class Runner:
         self.used = dict(calls=0, allTokens=0, uncachedTokens=0, costMicros=0, usageUnknown=False)
         self.rate = 0
         self.timeout, self.max_output = timeout, max_output
-        if kind != "mock":
-            require(kind in ("anthropic", "openai") and base_url and model and 0 < timeout <= 300
-                    and math.isfinite(timeout) and type(max_output) is int and 1 <= max_output <= 65536)
-            url = urlsplit(base_url)
-            local = url.hostname in ("localhost", "127.0.0.1", "::1")
-            require(url.hostname and not (url.username or url.password or url.fragment or url.query)
-                    and (url.scheme == "https" or local and url.scheme == "http"))
-            require(type(micros_per_token) is int and 0 <= micros_per_token <= 1000000
-                    and (local or micros_per_token > 0))
-            self.rate, self.model = micros_per_token, model
-            self.endpoint = base_url.rstrip("/") + ("/messages" if kind == "anthropic" else "/chat/completions")
+        if kind == "mock":
+            return
+        require(type(timeout) in (int, float) and 0 < timeout <= 300 and math.isfinite(timeout)
+                and type(max_output) is int and 1 <= max_output <= 65536)
+        if kind == "codex-cli":
+            require(base_url is None and not self.temperature)
+            require(model is None or re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/-]{0,127}", model))
+            self.rate = 0 if micros_per_token is None else micros_per_token
+            require(type(self.rate) is int and 0 <= self.rate <= 1000000)
+            self.binary = codex_cli.discover(codex_bin)
+            self.model = model
+            return
+        require(kind in ("anthropic", "openai") and base_url and model)
+        url = urlsplit(base_url)
+        local = url.hostname in ("localhost", "127.0.0.1", "::1")
+        require(url.hostname and not (url.username or url.password or url.fragment or url.query)
+                and (url.scheme == "https" or local and url.scheme == "http"))
+        require(type(micros_per_token) is int and 0 <= micros_per_token <= 1000000
+                and (local or micros_per_token > 0))
+        self.rate, self.model = micros_per_token, model
+        self.endpoint = base_url.rstrip("/") + ("/messages" if kind == "anthropic" else "/chat/completions")
 
     def reserve(self, calls, count, *, spent=None):
         if (self.used["calls"] + calls > self.caps["maxCalls"]
@@ -109,10 +132,14 @@ class Runner:
             if self.kind == "mock":
                 text = simulate()
                 spent = Usage(tokens(prompt), tokens(text))
+            elif self.kind == "codex-cli":
+                text, counts = codex_cli.execute(self.binary, prompt, model=self.model, proxy=self.proxy,
+                                                timeout=self.timeout)
+                spent = usage(self.kind, counts)
             else:
                 text, spent = self._request(prompt)
         except (OSError, HTTPException, ValueError, KeyError, IndexError, TypeError, AttributeError,
-                RecursionError, Unverified):
+                RecursionError, subprocess.SubprocessError, Unverified):
             self.used["usageUnknown"] = True
             raise Unverified from None
         self.used["allTokens"] += spent.total

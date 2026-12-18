@@ -64,7 +64,8 @@ def parser():
             execute = actions.add_parser("run", allow_abbrev=False)
             execute.add_argument("--proposal", type=int, required=True)
             execute.add_argument("--suite", type=Path, required=True)
-            execute.add_argument("--runner", choices=("mock", "openai", "anthropic"), default="mock")
+            execute.add_argument("--runner", choices=("mock", "openai", "anthropic", "codex-cli"), default="mock")
+            execute.add_argument("--codex-bin", help="Local Codex executable (codex-cli only)")
             execute.add_argument("--candidate-file", type=Path)
             execute.add_argument("--candidates", type=int, choices=(1, 2, 3), default=1)
             execute.add_argument("--proxy", metavar="LOOPBACK_HTTP_URL")
@@ -72,7 +73,7 @@ def parser():
             execute.add_argument("--dry-run", action="store_true")
             execute.add_argument("--base-url")
             execute.add_argument("--model")
-            execute.add_argument("--timeout", type=float, default=30)
+            execute.add_argument("--timeout", type=float, help="Seconds, 120 for Codex CLI, 30 for HTTP (max 300)")
             execute.add_argument("--micros-per-token", type=int)
             execute.add_argument("--max-output", type=int, default=2048)
             status = actions.add_parser("status")
@@ -139,7 +140,8 @@ def run(args, db, roots):
                 return evolver.run(db, roots, args.proposal, args.suite, args.runner, args.candidate_file,
                                    args.dry_run, base_url=args.base_url, model=args.model, timeout=args.timeout,
                                    micros_per_token=args.micros_per_token, max_output=args.max_output,
-                                   candidates=args.candidates, proxy=args.proxy, temperature=args.temperature)
+                                   candidates=args.candidates, proxy=args.proxy, temperature=args.temperature,
+                                   codex_bin=args.codex_bin)
             if args.action == "status":
                 return queries.runs(db, scope, args.identity, args.offset)
             if args.action == "diff":
