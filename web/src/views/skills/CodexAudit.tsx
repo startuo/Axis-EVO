@@ -46,7 +46,13 @@ function fraction(result?: Result | null) {
   return result ? result.passed + '/' + result.count : '未评测';
 }
 
+function runnerLabel(kind: string) {
+  if (kind === 'codex-cli') return 'Codex CLI';
+  return kind === 'mock' ? '离线模拟' : kind + ' 协议';
+}
+
 function Evaluations({ items }: { items: Evaluation[] }) {
+  const kinds = new Set(items.map(item => item.runnerKind));
   return <section className="cx-list cx-runs">
     <h3>最近隔离对照 <span>EVOLVE_SKILL</span></h3>
     {items.length === 0 && <p>暂无演化记录。通过 CLI 运行评测后，可在这里查看裁决。</p>}
@@ -59,7 +65,7 @@ function Evaluations({ items }: { items: Evaluation[] }) {
         <summary>
           <strong>{run.name}</strong>
           <span>{run.track === 'TRIGGER_ROUTE' ? '触发与路由' : '确定性沙盒'}</span>
-          <span>{run.runnerKind === 'mock' ? '离线模拟' : run.runnerKind + ' 协议'}{run.dryRun && ' / 干跑'}</span>
+          <span>{runnerLabel(run.runnerKind)}{run.dryRun && ' / 干跑'}</span>
           <b title={verdict}>{captions[verdict] ?? verdict}</b>
         </summary>
         <div className="cx-receipt">
@@ -100,11 +106,9 @@ function Evaluations({ items }: { items: Evaluation[] }) {
       </details>;
     })}
     {items.length > 0 && <p>分数为通过数 / 用例数。仅入选候选进入留出集。
-      {items.every(i => i.runnerKind === 'mock')
-        ? '离线模拟按词法估算 Token，无实际计费。'
-        : items.some(i => i.runnerKind === 'mock')
-          ? '离线模拟按词法估算，协议记录按服务端返回用量统计。'
-          : '协议记录按服务端返回用量统计。'}</p>}
+      {kinds.has('codex-cli') && 'Codex CLI 按完成事件统计 Token，可能消耗订阅额度。'}
+      {(kinds.has('openai') || kinds.has('anthropic')) && '协议记录按服务端返回用量统计。'}
+      {kinds.has('mock') && '离线模拟按词法估算 Token，无实际计费。'}</p>}
   </section>;
 }
 
