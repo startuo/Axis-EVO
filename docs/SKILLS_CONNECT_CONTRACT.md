@@ -1,8 +1,8 @@
-# Codex Skills Connect Phase 2.5 契约
+# Codex Skills Connect Phase 2.6 契约
 
-本阶段用 mock 和 127.0.0.1 上的 OpenAI、Anthropic 模拟服务验证执行链路。未调用真实付费模型。真实模型上的质量增益、供应商用量和代理连通性仍需主控另行验证。
+本阶段用本地确定性假 CLI 验证 `codex exec` 参数、标准输入、JSONL、最终消息、预算、双轨筛选、采用与回滚。未启动真实 Codex，未消耗订阅额度，未调用远端模型。真实登录态、宿主隔离效果、模型表现和真实用量仍待主控复审后实跑。
 
-扫描和体检只读宿主，区分目录占位、配置启用与会话观测。受控演化需要审批提案、配置预算并在本地 CLI 启动。默认离线模拟。只有显式选择 HTTP 执行器才请求外部模型。宿主改动另需精确摘要审批，回滚限定为原作用域的已用回执。引擎不连接 Codex 内部数据库。
+扫描和体检只读宿主，区分目录占位、配置启用与会话观测。受控演化需要审批提案、配置预算并在本地 CLI 启动。默认离线模拟。显式选择 HTTP 或 Codex CLI 执行器会发起真实执行，可能产生费用或消耗订阅额度。宿主改动另需精确摘要审批，回滚限定为原作用域的已用回执。引擎不连接 Codex 内部数据库。
 
 ## 启动与授权
 
@@ -70,11 +70,13 @@ args = ["mcp"]
 
 硬规则按归一化行去重，密度为每百个正文词法单位的硬规则数。脚手架占比来自重复或流程套话行的权重，排除硬规则。无硬规则、至少 12 个计分单位且占比达到 70% 标 RETIRE_CANDIDATE。其余达到 40% 或 2400 个计分单位标 BLOATED，其他为 LEAN。指标服务于人工分诊，不推断实际任务质量。
 
-## SQLite v3 与历史账本
+## SQLite v4 与历史账本
 
-首次创建空库启用 WAL，所有连接启用 `foreign_keys=ON`。以 `ledger.py` 的 SCHEMA 为 v1 起点。v1 先经 `schema_v2.upgrade` 增加 inventory.host_enabled、审批和演化表，历史清单的 host_enabled 初值为 NULL，需重新 scan 校准。只读查询 v1 时仅升级内存副本。无账本时查询空视图。v2 可直接只读查询，MCP 打开已有 v2 时也不升至 v3。
+首次创建空库启用 WAL，所有连接启用 `foreign_keys=ON`。以 `ledger.py` 的 SCHEMA 为 v1 起点。v1 先经 `schema_v2.upgrade` 增加 inventory.host_enabled、审批和演化表，历史清单的 host_enabled 初值为 NULL，需重新 scan 校准。只读查询 v1 时仅升级内存副本。无账本时查询空视图。对已有 v2、v3 账本，`readonly=True` 或 MCP 的 `existing=True` 均可直接查询，不触发迁移。只有常规可写连接升级至 v4。
 
-v2 的 `UNIQUE(run_id)` 限制每轮一个候选，`UNIQUE(run_id,case_id,arm)` 阻止同题多候选评测，且对照必须绑定候选，无法记录生成前的独立基线。常规可写打开时，`schema_v3.upgrade` 在 `BEGIN IMMEDIATE` 内复核版本，重建 evolution_candidates、eval_executions 及引用候选的 evolve_applies，原列逐行复制，保留历史 candidate_id、回执、审批与回滚链。重建索引和不可变触发器，`schema_version(version)` 和 `PRAGMA user_version` 同步至 3。外键检查或 DDL 失败整笔回滚。未知版本或标记不一致时拒绝。升级后的账本需使用支持 v3 的客户端。
+v2 的 `UNIQUE(run_id)` 限制每轮一个候选，`UNIQUE(run_id,case_id,arm)` 阻止同题多候选评测，且对照必须绑定候选，无法记录生成前的独立基线。常规可写打开时，`schema_v3.upgrade` 在 `BEGIN IMMEDIATE` 内复核版本，重建 evolution_candidates、eval_executions 及引用候选的 evolve_applies，原列逐行复制，保留历史 candidate_id、回执、审批与回滚链。重建索引和不可变触发器，`schema_version(version)` 和 `PRAGMA user_version` 同步至 3。外键检查或 DDL 失败整笔回滚。未知版本或标记不一致时拒绝。v3 的 runner_kind 仅支持 mock、openai 和 anthropic。
+
+`schema_v4.upgrade` 在 `BEGIN IMMEDIATE` 内复核版本，只给 evolution_runs.runner_kind 增加 `codex-cli`。外键全程开启。重命名前保存三个依赖表和相关索引、触发器的定义，依次重建运行、候选、执行与采用表，按原始顺序复制所有列。反序移除旧表后恢复索引与触发器，避免将历史终态按新插入的运行重新裁决。保留 single_promotion、shared_controls、once_per_candidate，以及审批、终态冻结、候选上限、版本绑定、单一留出候选和不可变回执约束。`PRAGMA foreign_key_check` 通过后，schema_version 和 user_version 同步至 4。任一步失败回滚该事务。迁移后的文件需使用支持 v4 的客户端。
 
 | 表 | 列与约束 |
 | --- | --- |
@@ -239,10 +241,36 @@ axis-skills evolve rollback <applyId>
 
 ## 执行器及预算
 
+### Codex CLI
+
+在已批准提案的作用域运行。以下命令可能消耗真实订阅额度。省略 `--model` 时由 Codex 选择默认模型。`--dry-run` 仍仅允许 mock。无论执行器如何选择，采用都须另行审批。
+
+```powershell
+axis-skills evolve run --runner codex-cli --proposal <proposalId> --suite suite.json --candidates 3
+axis-skills evolve status <runId>
+```
+
+- 显式 `--codex-bin <path>` 指定的文件无效时直接拒绝。未指定时先查 `shutil.which("codex")`，再从 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe` 选修改时间最新的有效文件。只执行受信任的本地普通可执行文件。拒绝 UNC、重解析点、链接和 Windows 网络盘。Windows 只接受 .exe，避免批处理通过命令解释器启动。路径检查不校验发行者签名。
+- 每次调用新建空目录，同时用于子进程 cwd 和 `-C`。末条消息文件位于该空目录外的同一临时父目录。以参数数组和 `shell=False` 启动，UTF-8 提示只经 stdin 输入。命令末尾的 `-` 固定保留。
+
+```text
+codex exec --ephemeral --ignore-user-config --ignore-rules --no-subagents -s read-only -C <empty_cwd> --skip-git-repo-check --color never --json -o <last_msg_path> [-m <model>] -
+```
+
+- 三臂和修订请求均使用上述参数。隔离目标是禁用持久会话、用户配置、规则和子智能体，减少本地 Skill、MCP 与工作区上下文对盲测的干扰。Axis 不读取、复制或解析 auth.json。子进程从受限环境继承 CODEX_HOME 等登录定位信息，由 Codex 自行处理登录。`--codex-home` 仅指定被审查的技能根。只读参数和空目录不构成操作系统级沙箱。
+- 仅显式传入下述回环 `--proxy` 时给子进程设置 HTTP_PROXY 和 HTTPS_PROXY，不继承代理或 API Key，不改父进程。超时默认 120 秒，范围为大于 0 且不超过 300 秒。拒绝 HTTP 专用的 base-url 和非零 temperature。禁止向 MCP 传入二进制位置或启动参数。
+- 仅使用 `-o` 的非空 UTF-8 内容作答，逐行解析 stdout 事件。两份输出分别限 4 MiB，stderr 丢弃。必须恰好有一个带有效 usage 的 turn.completed。出现 turn.failed、error、格式冲突、重复完成、用量缺失、超时、非零退出或输出异常即标 usageUnknown 并停止，禁止重试或晋升。未知用量不计入已确认的 Token 合计，不能解读为零耗用。
+- usage 须包含 input_tokens 与 output_tokens，cached_input_tokens 缺省为零。显式 null 按零处理，其余只接受非负整数，缓存量不得大于输入量。全量上下文与输出 Token 为 `input_tokens + output_tokens`，非缓存计费 Token 为 `input_tokens - cached_input_tokens + output_tokens`。不重复计入缓存。订阅模式 `--micros-per-token` 默认为零，费用估算为零仍可能消耗额度。
+- CLI 和 MCP 的状态记录均返回 `runnerKind: "codex-cli"`、预算、候选和逐臂指标，不保存启动路径、原始提示、事件流、代理地址或登录信息。桌面标为 Codex CLI，和 mock 的离线词法估算分开说明。
+
+### 离线模拟与 HTTP
+
 mock 按词法计算输入与输出，花费为零。HTTP 须显式选择 `--runner openai` 或 `--runner anthropic`，提供 `--base-url`（含版本前缀）、`--model`、`--micros-per-token`（单 Token 微美元保守上界）。非本机要求 HTTPS 和正单价。仅从进程的 OPENAI_API_KEY 或 ANTHROPIC_API_KEY 取密钥，无重定向与自动重试。默认 --timeout 30 秒，--max-output 2048。`--temperature` 取 0.0 到 1.0（含端点），默认 0.0，写入两类 HTTP 请求体。外部运行会发送技能入口、提问及需要的文件种子，应由操作者事先核准材料和端点。
 
-默认用 `ProxyHandler({})` 直连，忽略系统代理。仅当显式传入 `--proxy http://127.0.0.1:<port>` 时经本机代理。主机只允许 127.0.0.1、localhost（固定映射至 127.0.0.1）或 [::1]，端口 1 至 65535。仅支持 http 代理，不接受用户信息、路径、查询串和片段。代理仅驻留进程内，不进入账本、日志或回执。HTTPS 目标通过 CONNECT 建立隧道，失败不绕过代理重试。
+HTTP 默认用 `ProxyHandler({})` 直连，忽略系统代理。仅当显式传入 `--proxy http://127.0.0.1:<port>` 时经本机代理。主机只允许 127.0.0.1、localhost（固定映射至 127.0.0.1）或 [::1]，端口 1 至 65535。仅支持 http 代理，不接受用户信息、路径、查询串和片段。代理仅驻留进程内，不进入账本、日志或回执。HTTPS 目标通过 CONNECT 建立隧道，失败不绕过代理重试。
 
-设 T 为 TRAIN 题数、H 为 HOLDOUT 题数。自动生成 N 个候选的调用上界为 `N + (2 + N) × T + 3 × H`，指定文件为 `3 × (T + H)`。首个请求前按最坏路径核对调用、全量 Token 和成本三项硬上限，预检超额记 STOPPED_BUDGET，发送零请求。HTTP 每次预留提示 UTF-8 字节数、64 的封装余量和输出上限。修订提示按完整诊断词表估算，每次代入未知候选时另预留 `min(2 MiB, 4 × max_output)` 字节的 JSON 转义后内容，超过该限额的候选在评测前拦截。每次请求前检查剩余额度，返回后累计实测 usage。costMicros 按配置上界计算，不代表供应商账单。服务端若报超额会立即停机，已经发出的单次请求无法撤销。无可靠用量时标 usageUnknown，停止继续请求，不把未知解读为零开销。
+### 整轮预算与实测用量
+
+设 T 为 TRAIN 题数、H 为 HOLDOUT 题数。自动生成 N 个候选的调用上界为 `N + (2 + N) × T + 3 × H`，指定文件为 `3 × (T + H)`。首个请求前按最坏路径核对调用、全量 Token 和成本三项硬上限，预检超额记 STOPPED_BUDGET，发送零请求。HTTP 与 Codex CLI 每次预留提示 UTF-8 字节数、64 的封装余量和输出上限。Codex CLI 的 `--max-output` 仅用于 Axis 预检和候选长度限制，固定启动参数不向上游设置输出硬限。每次 exec 计一次调用，内部模型请求数和附加上下文由官方客户端决定。修订提示按完整诊断词表估算，每次代入未知候选时另预留 `min(2 MiB, 4 × max_output)` 字节的 JSON 转义后内容，超过该限额的候选在评测前拦截。每次请求前检查剩余额度，返回后累计实测 usage。costMicros 按配置上界计算，不代表供应商账单。服务端若报超额会立即停机，已经发出的单次请求无法撤销。无可靠用量时标 usageUnknown，停止继续请求，不把未知解读为零开销。
 
 [OpenAI Chat Completions](https://developers.openai.com/api/docs/guides/prompt-caching) 的 prompt_tokens 已含缓存部分，先扣去 prompt_tokens_details 里的 cached_tokens 与 cache_write_tokens 得 input。缺失或为 null 的详情按无已报告缓存处理。[Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 的 input_tokens、cache_read_input_tokens、cache_creation_input_tokens 分列。响应按原顺序拼接所有 text 块，跳过 thinking 块。两者统一为全量上下文与输出 Token `input + cache_read + cache_creation + output` 和非缓存计费 Token `input + output`。分臂指标不含生成调用，预算账单包含生成调用。Rust 换芯必须保留相同的计量、裁决、拒绝路径、计划规范化与备份兼容性。
