@@ -60,6 +60,29 @@ CREATE INDEX meta_history ON meta_dispositions(strategy_id);
 CREATE INDEX meta_gates ON meta_eval_runs(scope_id,candidate_strategy_id);
 """
 
+# Each comparison must refer to completed child runs on the same pinned source,
+# suite and transport. A failed generation may have no candidate row.
+PAIR = """
+CREATE TRIGGER meta_pair BEFORE INSERT ON meta_eval_items WHEN NOT EXISTS(
+ SELECT 1 FROM meta_eval_runs m JOIN evolution_runs a ON a.run_id=NEW.baseline_run_id
+ JOIN evolution_runs b ON b.run_id=NEW.candidate_run_id
+ WHERE m.meta_run_id=NEW.meta_run_id AND a.scope_id=m.scope_id AND b.scope_id=m.scope_id
+ AND a.runner_kind=m.runner_kind AND b.runner_kind=m.runner_kind AND a.dry_run=0 AND b.dry_run=0
+ AND a.skill_key=NEW.skill_key AND b.skill_key=NEW.skill_key AND a.base_bundle_sha256=b.base_bundle_sha256
+ AND a.suite_id=NEW.suite_sha256 AND b.suite_id=NEW.suite_sha256
+ AND a.gate_verdict=NEW.baseline_verdict AND b.gate_verdict=NEW.candidate_verdict
+ AND (NEW.unknown_flag=1 OR (
+   a.status='FINISHED' AND b.status='FINISHED'
+   AND NOT EXISTS(SELECT 1 FROM eval_executions e WHERE e.run_id IN (a.run_id,b.run_id) AND e.unknown_flag)
+   AND EXISTS(SELECT 1 FROM evolution_candidates c WHERE c.run_id=a.run_id
+    AND json_extract(c.hypothesis_json,'$.policySnapshot.strategyId')=m.baseline_strategy_id
+    AND json_extract(c.hypothesis_json,'$.policySnapshot.policyMode')='meta_eval')
+   AND EXISTS(SELECT 1 FROM evolution_candidates c WHERE c.run_id=b.run_id
+    AND json_extract(c.hypothesis_json,'$.policySnapshot.strategyId')=m.candidate_strategy_id
+    AND json_extract(c.hypothesis_json,'$.policySnapshot.policyMode')='meta_eval'))))
+BEGIN SELECT RAISE(ABORT,'unbound meta comparison'); END
+"""
+
 # A recipe with no disposition is a candidate. No fictitious approval reason at creation.
 DECISION = """
 CREATE TRIGGER meta_evidence BEFORE INSERT ON meta_dispositions
@@ -72,10 +95,16 @@ WHEN NOT (
  AND EXISTS(SELECT 1 FROM meta_eval_runs m WHERE m.meta_run_id=NEW.evidence_run_id
  AND m.scope_id=NEW.scope_id AND m.candidate_strategy_id=NEW.strategy_id
  AND m.status='FINISHED' AND m.gate_verdict='PROMOTE_READY'
- AND (SELECT count(*) FROM meta_eval_items i WHERE i.meta_run_id=m.meta_run_id AND i.unknown_flag=0)>=2))
+ AND json_extract(m.metrics_json,'$.planned')>=2
+ AND (SELECT count(*) FROM meta_eval_items i WHERE i.meta_run_id=m.meta_run_id
+ AND i.unknown_flag=0)=json_extract(m.metrics_json,'$.planned')
+ AND NOT EXISTS(SELECT 1 FROM meta_eval_items i WHERE i.meta_run_id=m.meta_run_id AND i.unknown_flag=1)))
  OR (NEW.state='DEGRADED' AND NEW.actor='SYSTEM' AND NEW.reason_code='AUTO_DEGRADED_3_STRIKES'
  AND EXISTS(SELECT 1 FROM evolution_runs r WHERE r.run_id=NEW.evidence_run_id
- AND r.scope_id=NEW.scope_id AND r.runner_kind<>'mock' AND r.dry_run=0 AND r.status='FINISHED'))
+ AND r.scope_id=NEW.scope_id AND r.runner_kind<>'mock' AND r.dry_run=0 AND r.status='FINISHED'
+ AND EXISTS(SELECT 1 FROM evolution_candidates c WHERE c.run_id=r.run_id
+ AND c.status IN ('REJECT_OVERFIT','REJECT_REGRESSION')
+ AND json_extract(c.hypothesis_json,'$.policySnapshot.strategyId')=NEW.strategy_id)))
  OR (NEW.state='RETIRED' AND NEW.actor='HUMAN' AND NEW.reason_code IN ('MANUAL_ROLLBACK','MANUAL_RETIRE')
  AND NEW.evidence_run_id IS NULL))
 BEGIN SELECT RAISE(ABORT,'invalid meta evidence'); END
@@ -115,6 +144,7 @@ def upgrade(db, scope, stamp):
             for sql in DDL.split(";"):
                 if sql.strip():
                     db.execute(sql)
+            db.execute(PAIR)
             db.execute(DECISION)
             for table in ("meta_strategies", "meta_dispositions", "meta_eval_runs", "meta_eval_items"):
                 for op in ("UPDATE", "DELETE"):

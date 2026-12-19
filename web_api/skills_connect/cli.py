@@ -6,7 +6,7 @@ import re
 import sqlite3
 import sys
 
-from . import adoption, evolver, ledger, mcp_server, profile_ops, queries
+from . import adoption, evolver, ledger, mcp_server, meta_ops, meta_rsi, profile_ops, queries
 from .scanner import IncompleteBundle
 from .paths import Roots
 
@@ -27,11 +27,54 @@ def common(parser):
         parser.add_argument(flag, action="store_true", default=argparse.SUPPRESS)
 
 
+RUNNERS = ("mock", "openai", "anthropic", "codex-cli")
+
+
+def transport(execute):
+    execute.add_argument("--codex-bin", help="Local Codex executable (codex-cli only)")
+    execute.add_argument("--proxy", metavar="LOOPBACK_HTTP_URL")
+    execute.add_argument("--temperature", type=float, default=0.0)
+    execute.add_argument("--base-url")
+    execute.add_argument("--model")
+    execute.add_argument("--timeout", type=float, help="Seconds, 120 for Codex CLI, 30 for HTTP (max 300)")
+    execute.add_argument("--micros-per-token", type=int)
+    execute.add_argument("--max-output", type=int, default=2048)
+
+
+def options(args):
+    return {k: vars(args)[k] for k in ("base_url", "model", "timeout", "micros_per_token", "max_output",
+                                       "proxy", "temperature", "codex_bin")}
+
+
+def meta_commands(sub):
+    actions = sub.add_subparsers(dest="action", required=True)
+    report = actions.add_parser("report", allow_abbrev=False)
+    report.add_argument("--bucket", choices=("all", "mock", "real"), default="all")
+    create = actions.add_parser("propose", allow_abbrev=False)
+    create.add_argument("--family", required=True)
+    create.add_argument("--parent", required=True)
+    create.add_argument("--track", choices=("ALL", "TRIGGER_ROUTE", "DETERMINISTIC_SANDBOX"), default="ALL")
+    source = create.add_mutually_exclusive_group(required=True)
+    source.add_argument("--instruction-file", type=Path)
+    source.add_argument("--runner", choices=RUNNERS)
+    transport(create)
+    test = actions.add_parser("eval", allow_abbrev=False)
+    test.add_argument("--strategy", required=True)
+    test.add_argument("--manifest", type=Path, required=True)
+    test.add_argument("--runner", choices=RUNNERS, required=True)
+    transport(test)
+    approve = actions.add_parser("approve", allow_abbrev=False)
+    approve.add_argument("identity")
+    approve.add_argument("--approve-sha256", required=True)
+    approve.add_argument("--allow-mock", action="store_true")
+    actions.add_parser("rollback", allow_abbrev=False).add_argument("identity")
+
+
 def parser():
     root = Parser(prog="axis-skills", allow_abbrev=False)
     common(root)
     commands = root.add_subparsers(dest="cmd", required=True)
-    for cmd in ("scan", "audit", "inspect", "diff", "profile", "proposal", "evolve", "mode", "codex-config", "mcp"):
+    for cmd in ("scan", "audit", "inspect", "diff", "profile", "proposal", "evolve", "meta", "mode", "codex-config", "mcp"):
         sub = commands.add_parser(cmd, allow_abbrev=False)
         common(sub)
         if cmd in ("audit", "inspect"):
@@ -59,23 +102,19 @@ def parser():
             actions.add_parser("list")
             for action in ("approve", "reject"):
                 actions.add_parser(action).add_argument("id", type=int)
+        if cmd == "meta":
+            meta_commands(sub)
         if cmd == "evolve":
             actions = sub.add_subparsers(dest="action", required=True)
             execute = actions.add_parser("run", allow_abbrev=False)
             execute.add_argument("--proposal", type=int, required=True)
             execute.add_argument("--suite", type=Path, required=True)
-            execute.add_argument("--runner", choices=("mock", "openai", "anthropic", "codex-cli"), default="mock")
-            execute.add_argument("--codex-bin", help="Local Codex executable (codex-cli only)")
+            execute.add_argument("--runner", choices=RUNNERS, default="mock")
+            execute.add_argument("--policy", choices=("adaptive",))
             execute.add_argument("--candidate-file", type=Path)
             execute.add_argument("--candidates", type=int, choices=(1, 2, 3), default=1)
-            execute.add_argument("--proxy", metavar="LOOPBACK_HTTP_URL")
-            execute.add_argument("--temperature", type=float, default=0.0)
             execute.add_argument("--dry-run", action="store_true")
-            execute.add_argument("--base-url")
-            execute.add_argument("--model")
-            execute.add_argument("--timeout", type=float, help="Seconds, 120 for Codex CLI, 30 for HTTP (max 300)")
-            execute.add_argument("--micros-per-token", type=int)
-            execute.add_argument("--max-output", type=int, default=2048)
+            transport(execute)
             status = actions.add_parser("status")
             status.add_argument("identity", nargs="?")
             status.add_argument("--offset", type=int, default=0)
@@ -135,13 +174,21 @@ def run(args, db, roots):
             if args.action == "list":
                 return ledger.proposals(db, scope, pending=False)
             return ledger.decide(db, scope, args.id, "APPROVED" if args.action == "approve" else "REJECTED")
+        case "meta":
+            if args.action == "report":
+                return meta_rsi.report(db, scope, args.bucket)
+            if args.action == "propose":
+                return meta_ops.propose(db, scope, args.family, args.parent, args.track,
+                                        args.instruction_file, args.runner, **options(args))
+            if args.action == "eval":
+                return meta_ops.evaluate(db, roots, args.strategy, args.manifest, args.runner, **options(args))
+            if args.action == "approve":
+                return meta_ops.approve(db, scope, args.identity, args.approve_sha256, args.allow_mock)
+            return meta_ops.rollback(db, scope, args.identity)
         case "evolve":
             if args.action == "run":
                 return evolver.run(db, roots, args.proposal, args.suite, args.runner, args.candidate_file,
-                                   args.dry_run, base_url=args.base_url, model=args.model, timeout=args.timeout,
-                                   micros_per_token=args.micros_per_token, max_output=args.max_output,
-                                   candidates=args.candidates, proxy=args.proxy, temperature=args.temperature,
-                                   codex_bin=args.codex_bin)
+                                   args.dry_run, args.candidates, args.policy, **options(args))
             if args.action == "status":
                 return queries.runs(db, scope, args.identity, args.offset)
             if args.action == "diff":
@@ -176,13 +223,13 @@ def main(argv=None):
         roots = Roots.local(*(getattr(args, k, None) for k in ("codex_home", "agents_home", "project")),
                             archived=getattr(args, "archived", False))
         write = args.cmd in ("scan", "mcp") or getattr(args, "action", None) in {
-            "set", "approve", "reject", "run", "apply", "rollback"}
+            "set", "approve", "reject", "run", "apply", "rollback", "propose", "eval"}
         with ledger.connect(roots, getattr(args, "db", None), readonly=not write, existing=args.cmd == "mcp") as db:
             data = run(args, db, roots)
         if data is not None:
             text = data if isinstance(data, str) else json.dumps(data, ensure_ascii=False)
             sys.stdout.buffer.write((text+"\n").encode("utf8"))
         return 0
-    except (ValueError, OSError, sqlite3.Error, IncompleteBundle, re.error):
+    except (ValueError, OSError, sqlite3.Error, IncompleteBundle, re.error, RecursionError):
         print("Axis Skills: invalid arguments, protected path or unavailable ledger. See --help.", file=sys.stderr)
         return 1
