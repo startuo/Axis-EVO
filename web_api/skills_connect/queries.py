@@ -117,6 +117,8 @@ def runs(db, scope, run_id=None, offset=0, limit=8):
             candidates.append({"candidateId": candidate["candidate_id"],
                                "candidateBundleSha256": candidate["candidate_bundle_sha256"],
                                "strategy": hypothesis.get("strategy", "legacy"),
+                               "policySnapshot": {k: v for k, v in hypothesis.get("policySnapshot", {}).items()
+                                                  if k != "ranking"},
                                "selected": hypothesis.get("selected", False),
                                "train": train, "verdict": candidate["status"],
                                "lint": json.loads(candidate["gso_lint_json"]),

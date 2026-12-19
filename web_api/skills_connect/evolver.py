@@ -7,7 +7,8 @@ from pathlib import Path
 import re
 import shutil
 
-from . import evaluator, ledger
+from . import evaluator, ledger, meta_rsi
+from .schema_v5 import STRATEGIES as STRATEGIES
 from .auditor import tokens
 from .managed import asset, bundle, locate, new_id, require
 from .paths import checked
@@ -82,11 +83,6 @@ def baseline(db, roots, proposal):
     return key, parent, folder, data.decode("utf-8-sig")
 
 
-STRATEGIES = {
-    "surgical_fix": "Fix only the smallest instruction responsible for the observed failures.",
-    "trigger_precision": "Clarify when to activate, when to abstain and how to select a route.",
-    "compact_generalize": "Remove redundant rules and express a short, general procedure.",
-}
 REASONS = {
     "MISSED_TRIGGER": "Relevant task did not activate the skill.",
     "FALSE_POSITIVE": "Unrelated task activated the skill.",
@@ -102,24 +98,27 @@ def _prompt(old, strategy, failures):
     diagnosis = [{"symptom": key, "count": failures[key], "reason": reason}
                  for key, reason in REASONS.items() if key in failures]
     return ("Return only a complete revised SKILL.md. Preserve name, avoid task-specific examples. "
-            "Keep the edit small. Strategy: " + strategy + ". " + STRATEGIES[strategy]
+            "Keep the edit small. Strategy: " + strategy["family"] + ". " + strategy["instruction"]
             + "\nBaseline diagnostics: " + json.dumps(diagnosis) + "\nCurrent skill:\n" + old)
 
 
 def _mock_edit(old, strategy):
     def shorten(match):
-        return match[1] + " ".join(dict.fromkeys(match[2].split()))
+        words = dict.fromkeys(match[2].split())
+        if strategy["origin"] == "PROPOSED" and "remove filler" in strategy["instruction"].lower():
+            words = [word for word in words if word.lower() not in ("please", "kindly")]
+        return match[1] + " ".join(words)
     result = re.sub(r"(?m)^(description:[ \t]+)([^'\"|>\n][^\n]*)$", shorten, old)
-    if strategy == "compact_generalize":
+    if strategy["family"] == "compact_generalize":
         result = re.sub(r"\n{3,}", "\n\n", result)
     return result
 
 
-def _preflight(suite, runner, old, strategies, supplied):
+def preflight(suite, runner, old, strategies, supplied=None, count_limit=1):
     """Price every possible arm before the first request, without running any case."""
     train = sum(c["split"] == "TRAIN" for c in suite["cases"])
     total = len(suite["cases"])
-    n = len(strategies)
+    n = min(len(strategies), count_limit)
     calls = (n if supplied is None else 0) + (2+n)*train + 3*(total-train)
     runner.reserve(calls, 0)
     count = 0
@@ -127,16 +126,15 @@ def _preflight(suite, runner, old, strategies, supplied):
     bound = min(MAX_MARKDOWN, 4*runner.max_output)
     if supplied is None:
         worst = dict.fromkeys(REASONS, 1000)
-        for strategy in strategies:
-            count += runner.estimate(_prompt(old, strategy, worst))
-            if mock:
-                count += tokens(old)
-    route_output = (max(
+        # The dominant symptom (and thus the actual ranking) is not known yet.
+        prices = sorted((runner.estimate(_prompt(old, s, worst)) for s in strategies), reverse=True)
+        count += sum(prices[:n]) + (n*tokens(old) if mock else 0)
+    route_output = (max([
         tokens('{"trigger": false, "route": null}'),
         *(tokens(json.dumps({"trigger": True, "route": p}))
           for text in (old, supplied or "")
           for p in re.findall(r"references/[\w./-]+\.md", text)),
-    ) if mock and suite["track"] == "TRIGGER_ROUTE" else 0)
+    ]) if mock and suite["track"] == "TRIGGER_ROUTE" else 0)
     for case in suite["cases"]:
         empty = evaluator.prompt_for(suite["track"], case, "")
         base = evaluator.prompt_for(suite["track"], case, old)
@@ -156,7 +154,7 @@ def _preflight(suite, runner, old, strategies, supplied):
                       else 32 + 6*len(json.dumps(evaluator.visible_seed(case)).encode()))
             count += (copies+2)*output
         runner.reserve(calls, count)
-    return bound
+    return bound, calls, count
 
 
 @dataclass
@@ -192,7 +190,8 @@ def _candidate(source, old, suite, runner, strategy, failures, supplied, bound):
         verdict = verdict or "REJECT_BLOAT"
     hypothesis = {"source": runner.kind if generated else "file", "delta": delta,
                   "target": "ROUTING_OR_METADATA" if suite["track"] == "TRIGGER_ROUTE" else "PASS_RATE",
-                  "strategy": strategy, "diagnostics": failures, "selected": False}
+                  "strategy": strategy["family"] if generated else "file",
+                  "diagnostics": failures, "selected": False}
     proposed = manifest(source, replacement=new.encode())[0]
     return Candidate(new, proposed, hypothesis, ratio, size, flags, verdict)
 
@@ -200,6 +199,7 @@ def _candidate(source, old, suite, runner, strategy, failures, supplied, bound):
 def _start(db, scope, proposal, key, parent, suite, runner, dry):
     identity, stamp = new_id(), ledger.now().isoformat()
     train = sum(case["split"] == "TRAIN" for case in suite["cases"])
+    empty_usage = {k: False if k == "usageUnknown" else 0 for k in runner.used}
     with db:
         db.execute("INSERT OR IGNORE INTO eval_suites VALUES(?,?,?,?,?,?)",
                    (suite["sha256"], suite["track"], suite["sha256"], train, len(suite["cases"])-train, stamp))
@@ -207,7 +207,7 @@ def _start(db, scope, proposal, key, parent, suite, runner, dry):
             track,suite_id,runner_kind,dry_run,budget_caps_json,budget_used_json,status,created_at)
             VALUES(?,?,?,?,?,?,?,?,?,?,?,'RUNNING',?)""",
                    (identity, scope, proposal, key, parent, suite["track"], suite["sha256"], runner.kind, dry,
-                    json.dumps(runner.caps), json.dumps(runner.used), stamp))
+                    json.dumps(runner.caps), json.dumps(empty_usage), stamp))
     return identity
 
 
@@ -221,7 +221,7 @@ def _stage(db, roots, source, parent, winner):
     winner.staged = "stage/" + winner.identity
 
 
-def _finish(db, identity, parent, runner, controls, proposals, verdict, metrics):
+def _finish(db, scope, identity, parent, spent, controls, proposals, verdict, metrics, real):
     with db:
         for candidate in proposals:
             db.execute("""INSERT INTO evolution_candidates VALUES(?,?,?,?,?,?,?,?,?,?)""",
@@ -237,8 +237,10 @@ def _finish(db, identity, parent, runner, controls, proposals, verdict, metrics)
                            dict(row, exec_id=new_id(), run_id=identity, candidate_id=candidate_id))
         status = "STOPPED_BUDGET" if verdict == "STOPPED_BUDGET" else "FINISHED"
         db.execute("""UPDATE evolution_runs SET status=?,gate_verdict=?,budget_used_json=?,finished_at=?,
-            metrics_json=? WHERE run_id=?""", (status, verdict, json.dumps(runner.used), ledger.now().isoformat(),
+            metrics_json=? WHERE run_id=?""", (status, verdict, json.dumps(spent), ledger.now().isoformat(),
                                                json.dumps(metrics), identity))
+        if real and any(c.verdict in meta_rsi.BAD for c in proposals):
+            meta_rsi.auto_degrade(db, scope, identity)
 
 
 def _screen(suite, runner, base, candidate):
@@ -266,29 +268,51 @@ def _judge(suite, runner, old, parent, controls, winner, metrics):
     return verdict
 
 
+def validate_source(source, suite):
+    for case in suite["cases"]:
+        if case.get("expectedRoute"):
+            require(checked(source / case["expectedRoute"]).is_file())
+
+
+def validate_recipe(strategy, suite):
+    if strategy["origin"] == "PROPOSED":
+        # Also check hidden labels locally. Never send them to a recipe generator.
+        require(not lint(strategy["instruction"], {"cases": [dict(c, split="TRAIN") for c in suite["cases"]]}))
+
+
 def run(db, roots, proposal, suite_path, runner_kind="mock", candidate_file=None, dry_run=False,
-        candidates=1, **options):
+        candidates=1, policy=None, **options):
+    require(policy in (None, "adaptive"))
     require(type(candidates) is int and 1 <= candidates <= 3 and (candidate_file is None or candidates == 1))
     mode = ledger.mode(db, roots.scope_id)
     require(mode["executionEnabled"] and (not dry_run or runner_kind == "mock"))
     runner = Runner(runner_kind, {k: mode[k] for k in ledger.CAPS}, **options)
     suite = evaluator.load_suite(suite_path)
-    key, parent, source, old = baseline(db, roots, proposal)
-    for case in suite["cases"]:
-        if case.get("expectedRoute"):
-            require(checked(source / case["expectedRoute"]).is_file())
+    base = baseline(db, roots, proposal)
+    validate_source(base[2], suite)
+    adaptive = mode["mode"] == "META_RSI" or policy == "adaptive"
+    strategies = meta_rsi.pool(db, roots.scope_id, runner_kind, suite["track"], adaptive)
+    if not adaptive:
+        strategies = strategies[:candidates]
     supplied = None
-    strategies = list(STRATEGIES)[:candidates]
     if candidate_file is not None:
         path = checked(candidate_file)
         require(path.stat().st_size <= MAX_MARKDOWN)
         supplied = path.read_bytes().decode("utf-8-sig")
-        strategies = ["file"]
+        strategies = [None]
+    return execute(db, roots, proposal, base, suite, runner, strategies, "adaptive" if adaptive else "fixed",
+                   candidates, supplied, dry_run)
+
+
+def execute(db, roots, proposal, base, suite, runner, strategies, policy, candidates=1, supplied=None, dry_run=False):
+    key, parent, source, old = base
+    before = runner.used.copy()
     identity = _start(db, roots.scope_id, proposal, key, parent, suite, runner, dry_run)
     proposals, controls, metrics, failures = [], [], {}, {}
     winner = None
     try:
-        bound = _preflight(suite, runner, old, strategies, supplied)
+        bound, _, _ = preflight(suite, runner, old, strategies, supplied, candidates)
+        require(bundle(source) == parent)
         train = {}
         if supplied is None:
             # Never feed a private or benchmark-specific baseline into a revision prompt.
@@ -296,8 +320,16 @@ def run(db, roots, proposal, suite_path, runner_kind="mock", candidate_file=None
             train["BASELINE"] = evaluator.evaluate_arm(suite, runner, "TRAIN", "BASELINE", old, parent,
                                                        controls, failures)
             metrics["TRAIN"] = train
-        for strategy in strategies:
+            ranked = meta_rsi.select(db, roots.scope_id, runner, suite["track"], failures, strategies,
+                                     candidates, policy)
+        else:
+            ranked = [(None, None)]
+        for strategy, snapshot in ranked:
+            if strategy:
+                validate_recipe(strategy, suite)
             item = _candidate(source, old, suite, runner, strategy, failures, supplied, bound)
+            if snapshot:
+                item.hypothesis["policySnapshot"] = snapshot
             proposals.append(item)
         require(bundle(source) == parent)
         if any(c.verdict is None for c in proposals):
@@ -318,7 +350,7 @@ def run(db, roots, proposal, suite_path, runner_kind="mock", candidate_file=None
                 if item is not winner:
                     item.verdict = "TRAIN_NOT_SELECTED"
             verdict = _judge(suite, runner, old, parent, controls, winner, metrics)
-            if verdict == "PROMOTE_READY" and not dry_run:
+            if verdict == "PROMOTE_READY" and not dry_run and policy != "meta_eval":
                 _stage(db, roots, source, parent, winner)
             winner.verdict = verdict
         else:
@@ -329,14 +361,18 @@ def run(db, roots, proposal, suite_path, runner_kind="mock", candidate_file=None
         verdict = "STOPPED_BUDGET"
     except (Unverified, OSError, ValueError, IncompleteBundle, RecursionError):
         verdict = "REJECT_UNKNOWN_UNRESOLVED"
+    if policy == "meta_eval" and verdict != "STOPPED_BUDGET" and any(r["unknown_flag"] for r in controls):
+        verdict = "REJECT_UNKNOWN_UNRESOLVED"
     # A failed baseline or generation may leave no hypothesis to carry diagnostics.
     saved = metrics if proposals else {**metrics, "diagnostics": failures}
-    _finish(db, identity, parent, runner, controls, proposals, verdict, saved)
+    spent = {k: v if k == "usageUnknown" else v-before[k] for k, v in runner.used.items()}
+    _finish(db, roots.scope_id, identity, parent, spent, controls, proposals, verdict, saved,
+            runner.kind != "mock" and not dry_run)
     primary = winner or (proposals[0] if len(proposals) == 1 else None)
     return {"runId": identity, "candidateId": primary.identity if primary else None,
             "gateVerdict": verdict, "staged": bool(winner and winner.staged),
             "candidateBundleSha256": primary.sha if primary else None, "dryRun": dry_run,
-            "budgetUsed": runner.used, "metrics": metrics, "diagnostics": failures,
+            "budgetUsed": spent, "metrics": metrics, "diagnostics": failures,
             "candidates": [{"candidateId": c.identity, "strategy": c.hypothesis["strategy"],
                             "verdict": c.verdict or verdict, "selected": c is winner,
                             "train": c.hypothesis.get("train")} for c in proposals]}
