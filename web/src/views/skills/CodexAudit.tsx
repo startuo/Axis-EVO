@@ -18,6 +18,7 @@ type Result = { passed: number; count: number; allTokens: number; uncachedTokens
 type Candidate = {
   candidateId: string; strategy: string; selected: boolean; verdict: string;
   train: Result | null; lint: string[];
+  policySnapshot?: { policyMode?: string };
 };
 export type Evaluation = {
   runId: string; name: string; track: string; runnerKind: string; dryRun: boolean;
@@ -54,17 +55,20 @@ function runnerLabel(kind: string) {
 function Evaluations({ items }: { items: Evaluation[] }) {
   const kinds = new Set(items.map(item => item.runnerKind));
   return <section className="cx-list cx-runs">
-    <h3>最近隔离对照 <span>EVOLVE_SKILL</span></h3>
+    <h3>最近隔离对照 <span>TRAIN / HOLDOUT</span></h3>
     {items.length === 0 && <p>暂无演化记录。通过 CLI 运行评测后，可在这里查看裁决。</p>}
     {items.map((run, index) => {
       const hold = run.metrics.HOLDOUT;
       const e = run.evidence;
       const verdict = run.gateVerdict ?? run.status;
       const failures = Object.entries(run.diagnostics);
+      const policy = run.candidates[0]?.policySnapshot?.policyMode;
       return <details key={run.runId} open={index === 0}>
         <summary>
           <strong>{run.name}</strong>
           <span>{run.track === 'TRIGGER_ROUTE' ? '触发与路由' : '确定性沙盒'}</span>
+          {policy === 'meta_eval' && <span>元留出评测</span>}
+          {policy === 'adaptive' && <span>自适应选策</span>}
           <span>{runnerLabel(run.runnerKind)}{run.dryRun && ' / 干跑'}</span>
           <b title={verdict}>{captions[verdict] ?? verdict}</b>
         </summary>
@@ -112,6 +116,55 @@ function Evaluations({ items }: { items: Evaluation[] }) {
   </section>;
 }
 
+type Outcomes = {
+  trials: number; wins: number; consecutiveBadStreak: number; meanHoldoutPassDelta: number | null;
+  meanMetadataTokenDelta: number | null;
+};
+export type MetaReport = {
+  schemaVersion: number;
+  items: {
+    strategyId: string; family: string; version: number; state: string; mockOnly: boolean;
+    stats: { real: Outcomes; mock: Outcomes };
+  }[];
+  priorityQueue: { skillKey: string; name: string; metadataTokens: number; untried: boolean; diagnosedRuns: number }[];
+};
+
+function OutcomesCell({ value }: { value: Outcomes }) {
+  const gain = value.meanHoldoutPassDelta;
+  const tokens = value.meanMetadataTokenDelta;
+  return <div>{value.trials ? <>{value.wins} / {value.trials}
+    <small>{gain == null ? '无留出对照' : (gain * 100).toLocaleString('zh-CN', {
+      maximumFractionDigits: 1, signDisplay: 'exceptZero',
+    }) + ' pp'}{tokens != null && ' / ' + tokens.toLocaleString('zh-CN', {
+      maximumFractionDigits: 1, signDisplay: 'exceptZero',
+    }) + ' Token'}</small></> : <small>暂无样本</small>}</div>;
+}
+
+export function MetaPanel({ report }: { report: MetaReport }) {
+  return <section className="cx-list cx-meta" aria-label="元策略与跨轮收益">
+    <h3>元策略与跨轮收益 <span>META_RSI</span></h3>
+    {report.schemaVersion < 5 ? <p>旧账本暂无元策略。使用新版 CLI 执行扫描后查看。</p> : <>
+      <div className="cx-meta-row cx-meta-head">
+        <span>策略版本</span><span>真实执行统计</span><span>离线模拟统计</span><span>连续退步</span>
+      </div>
+      {report.items.map(s => <div className="cx-meta-row" key={s.strategyId}>
+        <div><strong>{s.family} v{s.version}</strong>
+          <span data-state={s.state}>{s.state}</span>{s.mockOnly && <small>仅模拟</small>}
+        </div>
+        <OutcomesCell value={s.stats.real} /><OutcomesCell value={s.stats.mock} />
+        <div>{s.stats.real.consecutiveBadStreak}/3</div>
+      </div>)}
+      <p>首行是门控通过次数 / 已验证试验数。次行是留出通过率变化（百分点）和元数据 Token 变化的均值。仅真实执行计入连续退步。</p>
+      <h4>推荐演进队列 <small>按真实记录排序</small></h4>
+      {!report.priorityQueue.length && <small>暂无可推荐的自定义技能</small>}
+      <ol>{report.priorityQueue.slice(0, 5).map(item => <li key={item.skillKey}>
+        <span>{item.name}</span>
+        <small>{item.metadataTokens} Token / {item.untried ? '尚未演进' : item.diagnosedRuns ? '基线失败 ' + item.diagnosedRuns + ' 轮' : '未见基线失败'}</small>
+      </li>)}</ol>
+    </>}
+  </section>;
+}
+
 function Findings({ title, rows }: { title: string; rows: [string, string][] }) {
   return <section className="cx-list">
     <h3>{title} <span>{rows.length}</span></h3>
@@ -123,14 +176,14 @@ function Findings({ title, rows }: { title: string; rows: [string, string][] }) 
 export default function CodexAudit() {
   const { request } = useSocket();
   const [seq, reload] = useState(0);
-  const [data, setData] = useState<[Audit, Queue, { items: Evaluation[] }]>();
+  const [data, setData] = useState<[Audit, Queue, { items: Evaluation[] }, MetaReport]>();
   const [failed, setFailed] = useState(false);
   useEffect(() => {
     let active = true;
     setFailed(false);
     setData(undefined);
     void Promise.all([request<Audit>('codex.audit'), request<Queue>('codex.proposals'),
-      request<{ items: Evaluation[] }>('codex.runs')])
+      request<{ items: Evaluation[] }>('codex.runs'), request<MetaReport>('codex.meta')])
       .then(result => { if (active) setData(result); }, () => { if (active) setFailed(true); });
     return () => { active = false; };
   }, [request, seq]);
@@ -157,6 +210,7 @@ export default function CodexAudit() {
         <p>{s.total} 个目录 / {s.discovered} 份有效候选 / 元数据合计 {s.metadataTokens.toLocaleString()} Token。
           活跃自定义按配置估算，实际注入量未知。近 {report.days} 天有 {s.active} 份留下 E2 信号
           （{report.coverage.logFiles} 份日志，跳过 {report.coverage.skippedLines} 行）。</p>
+        <MetaPanel report={data[3]} />
         <Evaluations items={data[2].items} />
         <div className="cx-grid">
           <Findings title="重名与版本分叉" rows={report.duplicates.map(i =>

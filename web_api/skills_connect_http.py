@@ -2,7 +2,7 @@
 import sqlite3
 
 from .schemas import ApiError
-from .skills_connect import ledger, queries
+from .skills_connect import ledger, meta_rsi, queries
 from .skills_connect.paths import Roots
 
 
@@ -18,6 +18,9 @@ def handle(path, body=None):
                     raise ValueError
                 current = ledger.mode(db, scope)
                 return ledger.set_mode(db, scope, {**body, **{k: current[k] for k in ledger.CAPS}})
+            if path == "/api/skills-connect/meta/report" and body is None:
+                data = meta_rsi.report(db, scope)
+                return {k: data[k] for k in ("schemaVersion", "items", "priorityQueue")}
             if path == "/api/skills-connect/evolve/runs" and body is None:
                 return queries.runs(db, scope, limit=5)
             if path == "/api/skills-connect/proposals":

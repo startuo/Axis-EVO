@@ -93,7 +93,7 @@ const CONNECT_MODES = [
   ['AUDIT_ONLY', '只读体检', '检查目录、版本与会话信号，保留人工决策。'],
   ['STRICT_GATE', '严格门控', '只接收待审提案。不会自动应用或改写文件。'],
   ['EVOLVE_SKILL', '受控隔离演化', '需配置预算并通过 CLI 审批执行。候选通过对照后仍需单独确认采用。'],
-  ['META_RSI', '元技能优化 · 预留', 'Phase 3 预留，当前不执行递归优化。'],
+  ['META_RSI', '元策略自适应', '跨轮自适应选策。连续 3 次真实退步自动降级，保留内置兜底。晋升须经 CLI 元留出评测与人工 SHA-256 摘要审批。不在后台自动运行。'],
 ];
 
 function CodexMode({ request }: Pick<EvolutionSectionProps, 'request'>) {

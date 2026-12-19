@@ -3,7 +3,7 @@ import json
 import re
 import sqlite3
 
-from . import ledger, profile_ops, queries
+from . import ledger, meta_rsi, profile_ops, queries
 
 FRAME = 65536
 VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
@@ -38,6 +38,9 @@ TOOLS = {entry["name"]: entry for entry in (
          ("skillKey", "proposalType", "baseBundleSha256")),
     tool("evolve_status", "Read TRAIN diagnostics, candidates, arm totals, holdout results and budgets.",
          {**PAGE, "runId": {"type": "string", "pattern": "^[0-9a-f]{32}$"}}),
+    tool("meta_report", "Read scoped strategy versions, verified outcomes and suggested skills.",
+         {**PAGE, "bucket": {"type": "string", "enum": ["all", "mock", "real"]},
+          "section": {"type": "string", "enum": ["items", "matrix", "priorityQueue"]}}),
     tool("profile_plan", "Preview a named profile. Does not change host configuration.",
          {**PAGE, "profile": TEXT}, ("profile",)),
     tool("profile", "List saved profiles or export one declarative diff.", {**PAGE, "profile": TEXT}),
@@ -93,6 +96,16 @@ def call(db, scope, name, args, roots=None):
             return page(queries.evidence(db, scope, **params), "events")
         case "propose":
             return ledger.propose(db, scope, **params)
+        case "meta_report":
+            section = params.pop("section", "items")
+            report = meta_rsi.report(db, scope, **params)
+            data = page({k: report[k] for k in ("schemaVersion", "bucket", "queueBucket", section)}, section)
+            while len(encode(data).encode()) > FRAME // 3:
+                if len(data[section]) <= 1:
+                    raise ValueError
+                data[section].pop()
+                data["nextOffset"] = start + len(data[section])
+            return data
         case "evolve_status":
             # Each result is sent twice (structured and text). Keep pages within the wire budget.
             data = queries.runs(db, scope, params.get("runId"), start, stop-start)
@@ -135,7 +148,7 @@ def dispatch(db, scope, req, ready, roots=None):
     if method == "initialize" and not ready:
         version = p.get("protocolVersion")
         result = {"protocolVersion": version if version in VERSIONS else VERSIONS[0],
-                  "serverInfo": {"name": "axis-skills", "version": "2.6.0"},
+                  "serverInfo": {"name": "axis-skills", "version": "3.0.0"},
                   "capabilities": {"tools": {"listChanged": False}}}
     elif method == "ping":
         result = {}
