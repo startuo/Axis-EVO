@@ -1,6 +1,8 @@
-# Codex Skills Connect Phase 2.6 契约
+# Codex Skills Connect Phase 3A 契约（axis-skills 3.0.0）
 
-本阶段用本地确定性假 CLI 验证 `codex exec` 参数、标准输入、JSONL、最终消息、预算、双轨筛选、采用与回滚。未启动真实 Codex，未消耗订阅额度，未调用远端模型。真实登录态、宿主隔离效果、模型表现和真实用量仍待主控复审后实跑。
+Phase 3A 仅用 mock、假 Codex CLI 和回环 HTTP 桩验证元策略机制，真实跨轮收益留待 Phase 3B 验证。下文的 real 是执行器分桶，开发桩可以走该分支，不构成线上实证。
+
+Phase 2.6 用本地确定性假 CLI 验证 `codex exec` 参数、标准输入、JSONL、最终消息、预算、双轨筛选、采用与回滚。未启动真实 Codex，未消耗订阅额度，未调用远端模型。真实登录态、宿主隔离效果、模型表现和真实用量仍待主控复审后实跑。
 
 扫描和体检只读宿主，区分目录占位、配置启用与会话观测。受控演化需要审批提案、配置预算并在本地 CLI 启动。默认离线模拟。显式选择 HTTP 或 Codex CLI 执行器会发起真实执行，可能产生费用或消耗订阅额度。宿主改动另需精确摘要审批，回滚限定为原作用域的已用回执。引擎不连接 Codex 内部数据库。
 
@@ -70,13 +72,22 @@ args = ["mcp"]
 
 硬规则按归一化行去重，密度为每百个正文词法单位的硬规则数。脚手架占比来自重复或流程套话行的权重，排除硬规则。无硬规则、至少 12 个计分单位且占比达到 70% 标 RETIRE_CANDIDATE。其余达到 40% 或 2400 个计分单位标 BLOATED，其他为 LEAN。指标服务于人工分诊，不推断实际任务质量。
 
-## SQLite v4 与历史账本
+## SQLite v5 与历史账本
 
-首次创建空库启用 WAL，所有连接启用 `foreign_keys=ON`。以 `ledger.py` 的 SCHEMA 为 v1 起点。v1 先经 `schema_v2.upgrade` 增加 inventory.host_enabled、审批和演化表，历史清单的 host_enabled 初值为 NULL，需重新 scan 校准。只读查询 v1 时仅升级内存副本。无账本时查询空视图。对已有 v2、v3 账本，`readonly=True` 或 MCP 的 `existing=True` 均可直接查询，不触发迁移。只有常规可写连接升级至 v4。
+首次创建空库启用 WAL，所有连接启用 `foreign_keys=ON`。以 `ledger.py` 的 SCHEMA 为 v1 起点。v1 先经 `schema_v2.upgrade` 增加 inventory.host_enabled、审批和演化表，历史清单的 host_enabled 初值为 NULL，需重新 scan 校准。只读查询 v1 时仅升级内存副本。无账本时查询空视图。对已有 v2、v3、v4 账本，`readonly=True` 或 MCP 的 `existing=True` 均可直接查询，不触发迁移。只有常规可写连接升级至 v5。
 
 v2 的 `UNIQUE(run_id)` 限制每轮一个候选，`UNIQUE(run_id,case_id,arm)` 阻止同题多候选评测，且对照必须绑定候选，无法记录生成前的独立基线。常规可写打开时，`schema_v3.upgrade` 在 `BEGIN IMMEDIATE` 内复核版本，重建 evolution_candidates、eval_executions 及引用候选的 evolve_applies，原列逐行复制，保留历史 candidate_id、回执、审批与回滚链。重建索引和不可变触发器，`schema_version(version)` 和 `PRAGMA user_version` 同步至 3。外键检查或 DDL 失败整笔回滚。未知版本或标记不一致时拒绝。v3 的 runner_kind 仅支持 mock、openai 和 anthropic。
 
-`schema_v4.upgrade` 在 `BEGIN IMMEDIATE` 内复核版本，只给 evolution_runs.runner_kind 增加 `codex-cli`。外键全程开启。重命名前保存三个依赖表和相关索引、触发器的定义，依次重建运行、候选、执行与采用表，按原始顺序复制所有列。反序移除旧表后恢复索引与触发器，避免将历史终态按新插入的运行重新裁决。保留 single_promotion、shared_controls、once_per_candidate，以及审批、终态冻结、候选上限、版本绑定、单一留出候选和不可变回执约束。`PRAGMA foreign_key_check` 通过后，schema_version 和 user_version 同步至 4。任一步失败回滚该事务。迁移后的文件需使用支持 v4 的客户端。
+`schema_v4.upgrade` 在 `BEGIN IMMEDIATE` 内复核版本，只给 evolution_runs.runner_kind 增加 `codex-cli`。外键全程开启。重命名前保存三个依赖表和相关索引、触发器的定义，依次重建运行、候选、执行与采用表，按原始顺序复制所有列。反序移除旧表后恢复索引与触发器，避免将历史终态按新插入的运行重新裁决。保留 single_promotion、shared_controls、once_per_candidate，以及审批、终态冻结、候选上限、版本绑定、单一留出候选和不可变回执约束。`PRAGMA foreign_key_check` 通过后，schema_version 和 user_version 同步至 4。任一步失败回滚该事务。v4 是迁移至 v5 的前置版本。
+
+`schema_v5.upgrade` 在 `BEGIN IMMEDIATE` 内仅追加表、索引和触发器，原 v4 表、22 条触发器和 6 个显式索引保持原定义。迁移已有作用域并为新作用域幂等预置 surgical_fix、trigger_precision、compact_generalize 三条 v1 配方和 SYSTEM / BUILTIN_SEED 处置。外键检查通过后同步两个版本标记至 5。异常整体回滚。以下四表拒绝 UPDATE 和 DELETE。
+
+| 表 | 绑定及生命周期 |
+| --- | --- |
+| meta_strategies | 同作用域内 family 与正整数 version 唯一。parent_strategy_id 跨作用域无效。track_scope 为 ALL 或一个具体评测轨道。strategy_sha256 对 `[family,version,parent_strategy_id,instruction]` 以紧凑 JSON、UTF-8、无 ASCII 转义求 SHA-256。版本只增不改。 |
+| meta_dispositions | 按 strategy_id 取最新 rowid。新提案首次处置前隐含 CANDIDATE。处置绑定作用域、版本摘要、actor、reason_code 和相应证据。没有虚构的初始审批。 |
+| meta_eval_runs | 每轮保存父子版本、执行器、冻结清单摘要、总预算和用量、指标、门控和时间。先写 v4 子运行，再原子追加终态与明细。RUNNING 为保留状态。中断留下的孤立子运行不能作为元晋升回执。 |
+| meta_eval_items | 每个完整配对绑定两个不可互换的 run_id、skill_key、套件摘要与裁决。记录双方修订产物的留出通过率差、元数据 Token 差、证据等级和未决标志。缺测差值为 null。 |
 
 | 表 | 列与约束 |
 | --- | --- |
@@ -115,13 +126,14 @@ MCP 为 UTF-8 行分隔 JSON-RPC 2.0。每帧含换行上限 65,536 字节，超
 | axis_skills_propose | skillKey、baseBundleSha256、proposalType 必填。类型为 PRUNE、RETIRE、DEDUPLICATE、PROFILE_TOGGLE、EVOLVE_HYPOTHESIS。可选 rationale 限 MANUAL_REVIEW、STATIC_BLOAT、SAME_BUNDLE、SCAFFOLD_NO_SIGNAL、HIGH_METADATA_NO_SIGNAL。仅在事务内比对最新已扫描版本、生成 PENDING，不接受自由文本或审批状态 |
 | axis_skills_profile | profile 可选。只读配置列表或单场景差异 |
 | axis_skills_evolve_status | runId 可选。每轮返回一项，含 diagnostics、candidates、armTotals、metrics、证据与预算。按时间倒序，必要时缩小页长，按 nextOffset 续读 |
+| axis_skills_meta_report | 只读。bucket 可选 real、mock、all。section 可选 items（默认）、matrix、priorityQueue。按 offset 和 limit 读单分区，结构化 JSON 上限为 FRAME // 3 字节。无指令、提示、路径或密钥。 |
 | axis_skills_profile_plan | profile 必填。分页预览逐项变更，affected 与 planSha256 始终覆盖全计划 |
 
-请求 id 可为整数或 1–128 个可见 ASCII 字符，允许 UUID、冒号和短横线，拒绝控制字符和常见凭据特征。九个工具中只有 propose 可以追加待审提案。没有批准、运行、采用、回滚工具。
+请求 id 可为整数或 1–128 个可见 ASCII 字符，允许 UUID、冒号和短横线，拒绝控制字符和常见凭据特征。十个工具中只有 propose 可以追加待审提案。没有批准、运行、采用、回滚工具。
 
 `bundleSha256` 用作目录内容标识。`resources` 为 SEP-2640 方向预留的可选资源描述数组，当前省略。当前只发布 tools 能力，未开放资源读取、Skill 分发、远程安装或任意文件 URI。
 
-桌面只访问默认用户作用域。GET `/api/skills-connect/codex/audit` 和 `/api/skills-connect/proposals` 读取快照及待审清单。GET `/api/skills-connect/evolve/runs` 读取最近五条隔离记录。CodexAudit 可展开查看基线失败分布、各策略训练分数、入选结果、留出集三臂与两种 Token 的配对变化。GET / PUT `/api/skills-connect/mode` 查看或仅提交 mode，保留预算。复用本地 Runtime 会话、Origin、CSRF、响应上限与拒绝未知查询参数的规则。无扫描、审批和宿主改写路由。
+桌面只访问默认用户作用域。GET `/api/skills-connect/codex/audit` 和 `/api/skills-connect/proposals` 读取快照及待审清单。GET `/api/skills-connect/evolve/runs` 读取最近五条隔离记录。CodexAudit 可展开查看基线失败分布、各策略训练分数、入选结果、留出集三臂与两种 Token 的配对变化。GET `/api/skills-connect/meta/report` 只读展示版本、处置、真实与模拟分桶及推荐队列。GET / PUT `/api/skills-connect/mode` 查看或仅提交 mode，保留预算。复用本地 Runtime 会话、Origin、CSRF、响应上限与拒绝未知查询参数的规则。无扫描、审批和宿主改写路由。
 
 ## 策略与可替换边界
 
@@ -130,11 +142,11 @@ MCP 为 UTF-8 行分隔 JSON-RPC 2.0。每帧含换行上限 65,536 字节，超
 | AUDIT_ONLY | 默认。静态体检和人工发起的提案 | OFF、OBSERVE |
 | STRICT_GATE | 保存严格门控意向。所有提案仍待审 | AUTO 的门控边界 |
 | EVOLVE_SKILL | 受控隔离演化（需配置预算并通过 CLI 审批执行） | 不从旧模式自动升级 |
-| META_RSI | Phase 3 预留，执行始终关闭 | 不从旧模式自动升级 |
+| META_RSI | 跨轮自适应选策。元评测与晋升均需显式 CLI 操作 | 不从旧模式自动升级 |
 
 旧工作区策略仍由原有授权链处理。语义映射不自动同步配置，切换其中之一不改变另一套策略。AUTO 缺少修订模型时，需要改写的候选留在观察阶段。修订模型需要工作区策略的 revisionProfileId 和 revisionProfileRevision 共同绑定。
 
-CLI 预算参数为 `--max-calls`、`--max-tokens`、`--max-cost-micros`。只有 EVOLVE_SKILL 且 maxCalls、maxTokens 为正且 maxCostMicros 非负时 executionEnabled 为 true。仅允许 CLI 发起执行，切换档位不启动任务。
+CLI 预算参数为 `--max-calls`、`--max-tokens`、`--max-cost-micros`。只有 EVOLVE_SKILL 或 META_RSI 档位且 maxCalls、maxTokens 为正且 maxCostMicros 非负时 executionEnabled 为 true。返回 `executionRequires=EXPLICIT_CLI` 和 `reserved=[]`。切换档位不启动后台任务。
 
 Rust 替换时保留 CLI 命令、退出码、SQLite 表和迁移规则、授权根顺序与键算法、清单编码、隐私投影、证据语义、工具参数与 JSON 返回结构。可替换文件遍历、索引、解析和进程实现。桌面 HTTP 桥当前直接调用 Python 查询层，迁移时需要保留此适配层或接入本地进程。独立可执行文件覆盖 CLI 与 stdio 入口不会自动切换桌面后端。
 
@@ -204,7 +216,7 @@ axis-skills profile rollback <applyId>
 
 1. L2 先通过 `axis_skills_propose` 提交 EVOLVE_HYPOTHESIS 或 PRUNE，绑定当前 skillKey、baseBundleSha256。CLI 在同作用域选择待审项。批准仅许可评测。运行前同时检查档位、预算、提案、最新清单与宿主目录实时哈希。
 2. 预留整轮预算。自动模式先检查旧入口，再运行一次 TRAIN 的 BASELINE。只汇总症状、次数和固定解释，包括 MISSED_TRIGGER、FALSE_POSITIVE、WRONG_ROUTE、CHECK_FAILED、PARSE_ERROR 和 UNVERIFIED。不将题目、种子、用例编号、正则、断言、路径或 HOLDOUT 内容作为修订反馈。无法核实用量时立即停止。
-3. `--candidates N` 默认 1，允许 1 至 3。依次采用 surgical_fix（局部修订）、trigger_precision（收紧触发和路由）、compact_generalize（精简泛化）。mock 只做描述去重与空行压缩，可能产生同内容候选。生成入口允许裸 Markdown 或单个外层围栏（无语言、md 或 markdown），必须通过 frontmatter 且保留原 name。`--candidate-file` 只接受一个完整入口，跳过模型修订，先审查再评测。
+3. `--candidates N` 默认 1，允许 1 至 3。普通 EVOLVE_SKILL 默认依次采用仍可信的 surgical_fix（局部修订）、trigger_precision（收紧触发和路由）、compact_generalize（精简泛化）。内置配方的 mock 只做描述去重与空行压缩，可能产生同内容候选。生成入口允许裸 Markdown 或单个外层围栏（无语言、md 或 markdown），必须通过 frontmatter 且保留原 name。`--candidate-file` 只接受一个完整入口，跳过模型修订，先审查再评测。
 4. 静态审查借鉴 [SkillOpt](https://arxiv.org/abs/2605.23904) 的文本编辑预算和 [GSO](https://arxiv.org/abs/2609.39148) 的泛化问题分析。阈值为本项目规则。训练专属 ID、私有绝对路径、本机用户名、凭据特征、训练内容断言字面量以及错误入口均触发 REJECT_OVERFIT_LINT。按 SequenceMatcher 对不相等块取两侧较长行数之和，除以两版较大行数并截到 1。超过 0.65 或正文 UTF-8 字节比超过 2.5 触发 REJECT_BLOAT。
 5. 共享一次 TRAIN 对照。静态审查通过的候选逐一测 TRAIN。候选或对照有未决，或候选相对基线在通过率、适用的召回率、误触发率、路由准确率任一项退步，都不能入选。在剩余候选中按通过率、适用的路由质量（高召回、低误触发、高路由准确率）、较低元数据估算、较小改动比依次比较，完全同分取生成顺序在前者。合格落选记 TRAIN_NOT_SELECTED。
 6. 没有胜者就不请求 HOLDOUT。否则锁定一个胜者，在 HOLDOUT 分别运行 NO_SKILL、BASELINE、CANDIDATE 各一次。失败、未决或退步都不再换候选。锁定范围为本轮 runId，跨轮重用留出集仍需实验者管控。超时、缺少有效回执、异常或不可核验状态置 unknown_flag=1 且 passed=0，相关配对拒绝为 REJECT_UNKNOWN_UNRESOLVED。预算超限另记 STOPPED_BUDGET，禁止晋升。确定性留出集上无技能通过率不低于另两臂，且轮数和两类 Token 均不高于基线时为 RETIRE_RECOMMENDED，只提示复核。其余退步按训练质量有无提升分别为 REJECT_OVERFIT、REJECT_REGRESSION。没有收益或哈希未变化为 REJECT_NO_GAIN。沙盒采用要求严格提升留出通过率。只有 PROMOTE_READY 允许进入暂存区。
@@ -274,3 +286,43 @@ HTTP 默认用 `ProxyHandler({})` 直连，忽略系统代理。仅当显式传�
 设 T 为 TRAIN 题数、H 为 HOLDOUT 题数。自动生成 N 个候选的调用上界为 `N + (2 + N) × T + 3 × H`，指定文件为 `3 × (T + H)`。首个请求前按最坏路径核对调用、全量 Token 和成本三项硬上限，预检超额记 STOPPED_BUDGET，发送零请求。HTTP 与 Codex CLI 每次预留提示 UTF-8 字节数、64 的封装余量和输出上限。Codex CLI 的 `--max-output` 仅用于 Axis 预检和候选长度限制，固定启动参数不向上游设置输出硬限。每次 exec 计一次调用，内部模型请求数和附加上下文由官方客户端决定。修订提示按完整诊断词表估算，每次代入未知候选时另预留 `min(2 MiB, 4 × max_output)` 字节的 JSON 转义后内容，超过该限额的候选在评测前拦截。每次请求前检查剩余额度，返回后累计实测 usage。costMicros 按配置上界计算，不代表供应商账单。服务端若报超额会立即停机，已经发出的单次请求无法撤销。无可靠用量时标 usageUnknown，停止继续请求，不把未知解读为零开销。
 
 [OpenAI Chat Completions](https://developers.openai.com/api/docs/guides/prompt-caching) 的 prompt_tokens 已含缓存部分，先扣去 prompt_tokens_details 里的 cached_tokens 与 cache_write_tokens 得 input。缺失或为 null 的详情按无已报告缓存处理。[Anthropic Messages](https://platform.claude.com/docs/en/build-with-claude/prompt-caching) 的 input_tokens、cache_read_input_tokens、cache_creation_input_tokens 分列。响应按原顺序拼接所有 text 块，跳过 thinking 块。两者统一为全量上下文与输出 Token `input + cache_read + cache_creation + output` 和非缓存计费 Token `input + output`。分臂指标不含生成调用，预算账单包含生成调用。Rust 换芯必须保留相同的计量、裁决、拒绝路径、计划规范化与备份兼容性。
+
+## META_RSI 的配方、选策与人审
+
+被修订的对象仅为版本化指令。引擎不执行配方中的代码，不给修订模型开放源码修改、测试修改、审批或部署能力。已批准的新配方可再作为父版本提出下一代。选择依据随可核验回执更新，无定时训练或后台演化。
+
+### 从诊断到下一轮选策
+
+- `meta report --bucket real|mock|all` 默认 all。items 列出处置、版本摘要和分桶统计，matrix 按策略、轨道、主症状给出试验数、门控胜率、平均留出通过率增益、平均元数据 Token 变化与拒绝计数。priorityQueue 从启用且有效的自定义快照中优先选未参评项，再按基线诊断轮数和元数据占用降序取前十。合并视图的队列仅参考 real，桌面显示前五。
+- mock 只看 mock。real 汇总 codex-cli、openai、anthropic。仅纳入相同作用域、非干跑、已结束且无未决的版本化 E4/E5 试验。指定文件不归功于任何配方。v3/v4 有明确内置名称的历史自动修订可归入对应 v1。静态膨胀拦截只计有已核实基线的拒绝次数，不计为试验。落选者不分摊胜者的留出增益。未测均值为 null。
+- META_RSI 默认启用自适应调度。EVOLVE_SKILL 可用 `evolve run --policy adaptive` 显式启用。只在当前轨道可用的 TRUSTED 版本中选至多 N 条。先按最贵的 N 条预检，再依据 TRAIN 基线出现最多的症状打分，同频按固定词表顺序，无失败记 NONE。相同症状少于两次时，回退到该策略同桶同轨道的全部试验。
+- 设 n 为该策略匹配的试验数，N 为池内匹配数之和，w 为 PROMOTE_READY 次数，b 为过拟合及退步次数，g 为已测留出通过率增益的均值（评分中无实测时取 0）。得分为 `(w+1)/(n+2) + g + sqrt(2*ln(N+1)/(n+1)) - b/(n+1)`。同分按插入顺序。每一候选的 hypothesis_json.policySnapshot 固化分桶、轨道、主症状、回退键、版本 ID、摘要、分数、名次和全排序。可用 `evolve diff <candidateId>` 核对全排序。
+- 连续坏账自上次 TRUSTED 起按策略跨轨道统计。每次 real 的 REJECT_REGRESSION 或 REJECT_OVERFIT 加一，无退步的 E5 清零，TRAIN_NOT_SELECTED 不清零。第三次在子运行完成事务内追加 SYSTEM / AUTO_DEGRADED_3_STRIKES 并绑定 runId，之后仅在仍可信的父版本、内置和其他合格策略中调度。最后一个通用内置兜底不会自动降级。mock 不影响 real 排名或计数。
+
+### 元留出操作
+
+所有命令使用相同账本与作用域。先 scan 并分别批准当前目录版本的 EVOLVE_HYPOTHESIS 或 PRUNE 提案。普通评测批准不授权采用。下例使用离线 runner。占位符由本地报告和上一条命令输出提供。
+
+```powershell
+axis-skills mode set META_RSI --max-calls 100 --max-tokens 1000000 --max-cost-micros 0
+axis-skills meta report --bucket all
+axis-skills meta propose --family precise --parent <strategyId> --track ALL --instruction-file recipe.txt
+axis-skills meta eval --strategy <childId> --manifest meta_manifest.json --runner mock
+axis-skills meta approve <childId> --approve-sha256 <strategySha256> --allow-mock
+axis-skills meta rollback <childId>
+```
+
+手工文件与 `--runner` 二选一。模型生成只接收同桶父版本的固定症状和裁决计数。配方按 UTF-8 限制 2048 字节，检查隐私、路径、已知用例标识和基准字面量，加载实际套件时再检查两侧 ID 和断言。mock 仅模拟有限的文本操作，含明确请求 Remove filler 时删除描述中的 please 和 kindly。生成式提案和元评测都要求 META_RSI 及可用预算，执行器参数与普通演化相同。
+
+```json
+{"pairs":[
+  {"skillKey":"<firstKey>","suitePath":"suites/first.json"},
+  {"skillKey":"<secondKey>","suitePath":"suites/second.json"}
+]}
+```
+
+清单至多 64 KiB，2 至 32 对，文件相对清单目录解析。校验各套件、轨道、来源版本、引用和审批，拒绝重复技能、套件或规范化问题与可见种子组合。清单摘要为有序的 `[[skillKey,baseBundleSha256,suiteSha256],...]` 规范 JSON 哈希。调用之前冻结内存输入，按全体配对预检总预算。每对共用执行器配置、任务种子、原始目录版本和总预算，分别固定父、子配方独立执行一次完整筛选，不生成 stage。模型服务端随机性不受此种子保证。内置版本重新验证时以仍可信的内置版本为基线。
+
+超预算记 STOPPED_BUDGET，预检失败为零调用。缺对、未决、版本处置漂移均不得晋升。候选退步、过拟合（含静态过拟合拦截）和膨胀总次数不得高于父版本，且门控胜场须更多。胜场持平时，要求候选上述坏账为零、各对均有留出实测、通过率不降且元数据不增，至少一项严格改善。跨轮重复使用相同题库的污染仍需实验者独立控制。
+
+批准时校验精确摘要、同作用域最新适用 PROMOTE_READY 回执、父版本状态及处置时间。默认拒绝 mock-only 证据。`--allow-mock` 仅用于开发验证，获批版本标记 mockOnly，不能调度到 real。真实启用需另做非 mock 的配对评测并重新审批。手工回滚只允许已晋升的 PROPOSED 版本且父版本仍可信，追加 HUMAN / MANUAL_ROLLBACK，状态变为 RETIRED。自动降级或回滚后，旧回执无法重用。MCP 和桌面均无元策略执行、审批或回滚入口。
