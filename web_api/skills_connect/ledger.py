@@ -1,4 +1,4 @@
-"""SQLite v4. Snapshots are immutable, inventory points only to the last complete scan."""
+"""SQLite v5. Snapshots are immutable, inventory points only to the last complete scan."""
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
@@ -7,7 +7,7 @@ import sqlite3
 from .codex_observer import observe
 from .paths import identifier
 from .scanner import discover
-from . import schema_v2, schema_v3, schema_v4
+from . import schema_v2, schema_v3, schema_v4, schema_v5
 
 MODES = ("AUDIT_ONLY", "STRICT_GATE", "EVOLVE_SKILL", "META_RSI")
 LEGACY = {"OFF": "AUDIT_ONLY", "OBSERVE": "AUDIT_ONLY", "AUTO": "STRICT_GATE"}
@@ -98,7 +98,10 @@ def connect(roots, path=None, *, readonly=False, existing=False):
         if version == 3 and not (readonly or existing):
             schema_v4.upgrade(db)
             version = db.execute("PRAGMA user_version").fetchone()[0]
-        if (version not in (2, 3, 4) or
+        if version in (4, 5) and not (readonly or existing):
+            schema_v5.upgrade(db, roots.scope_id, now().isoformat())
+            version = db.execute("PRAGMA user_version").fetchone()[0]
+        if (version not in (2, 3, 4, 5) or
                 [r[0] for r in db.execute("SELECT version FROM schema_version")] != [version]):
             raise ValueError("incompatible ledger")
         db.execute("PRAGMA recursive_triggers=ON")
@@ -135,8 +138,8 @@ def mode(db, scope):
     row = db.execute("SELECT * FROM evolution_mode_config WHERE scope_id=?", (scope,)).fetchone()
     return {"mode": row["mode"] if row else MODES[0], "maxCalls": row["max_calls"] if row else 0,
             "maxTokens": row["max_tokens"] if row else 0, "maxCostMicros": row["max_cost_micros"] if row else 0,
-            "executionEnabled": bool(row and row["mode"] == MODES[2] and row["max_calls"] and row["max_tokens"]),
-            "executionRequires": "EXPLICIT_CLI", "reserved": MODES[3:], "metaRsiPhase": 3, "legacyModeMap": LEGACY}
+            "executionEnabled": bool(row and row["mode"] in MODES[2:] and row["max_calls"] and row["max_tokens"]),
+            "executionRequires": "EXPLICIT_CLI", "reserved": [], "metaRsiPhase": 3, "legacyModeMap": LEGACY}
 
 
 def set_mode(db, scope, config):
