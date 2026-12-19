@@ -367,7 +367,7 @@ def execute(db, roots, proposal, base, suite, runner, strategies, policy, candid
     saved = metrics if proposals else {**metrics, "diagnostics": failures}
     spent = {k: v if k == "usageUnknown" else v-before[k] for k, v in runner.used.items()}
     _finish(db, roots.scope_id, identity, parent, spent, controls, proposals, verdict, saved,
-            runner.kind != "mock" and not dry_run)
+            runner.kind != "mock" and not dry_run and policy != "meta_eval")
     primary = winner or (proposals[0] if len(proposals) == 1 else None)
     return {"runId": identity, "candidateId": primary.identity if primary else None,
             "gateVerdict": verdict, "staged": bool(winner and winner.staged),

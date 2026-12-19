@@ -73,14 +73,15 @@ def history(db, scope, recipes, group):
         rows[identity].append(dict(run=r["run_id"], time=r["finished_at"], track=r["track"],
                                    skill=r["skill_key"], symptom=symptom(h.get("diagnostics", {})),
                                    verdict=r["status"], evidence=r["evidence"], gain=delta,
-                                   tokens=h["delta"]["metadataTokenDelta"]))
+                                   tokens=h["delta"]["metadataTokenDelta"],
+                                   metaEval=bool(snap and snap.get("policyMode") == "meta_eval")))
     return rows
 
 
 def streak(recipe, rows):
     n = 0
     for row in rows:
-        if not recipe["trusted_at"] or row["time"] <= recipe["trusted_at"]:
+        if row.get("metaEval") or not recipe["trusted_at"] or row["time"] <= recipe["trusted_at"]:
             continue
         if row["verdict"] in BAD:
             n += 1
