@@ -8,7 +8,7 @@ import { useToast } from '../../../components/Toasts';
 import { EFFORT_LABEL, errorMessage } from '../../../lib/format';
 import {
   DEFAULT_ENDPOINT, PROVIDER_PRESETS, endpointDisplayName, groupProfilesByEndpoint,
-  inferEndpointProtocol, isLoopbackEndpoint, normalizeEndpoint, type ProfileGroup,
+  inferEndpointProtocol, isLoopbackEndpoint, isOfmGatewayEndpoint, normalizeEndpoint, type ProfileGroup,
 } from '../../../lib/providers';
 import type { useSocket } from '../../../hooks/useSocket';
 import { diagnosticFromError, diagnosticMessage, type ModelMetadata, type ProviderCatalog } from '../native';
@@ -23,6 +23,7 @@ export interface ProfilesSectionProps {
   request: ReturnType<typeof useSocket>['request'];
   catalog?: ProviderCatalog;
   pythonRuntime?: boolean;
+  onOpenOfm?: () => void;
 }
 
 type ProxyMode = 'system' | 'direct' | 'custom';
@@ -55,6 +56,14 @@ interface ModelList {
   models: string[];
   modelMetadata?: ModelMetadata[];
   status?: string;
+}
+
+interface LocalProbeResult {
+  reachable: boolean;
+  status: 'READY' | 'AUTH_REQUIRED' | 'OFFLINE';
+  port: number;
+  httpStatus?: number | null;
+  latencyMs?: number | null;
 }
 
 interface BatchFailure { modelId: string; message: string }
@@ -123,7 +132,7 @@ function friendlyFetchError(e: unknown): string {
   return `获取模型列表失败：${msg}`;
 }
 
-export function ProfilesSection({ profiles, request, catalog, pythonRuntime = false }: ProfilesSectionProps) {
+export function ProfilesSection({ profiles, request, catalog, pythonRuntime = false, onOpenOfm }: ProfilesSectionProps) {
   const flexibleDesktop = pythonRuntime && catalog?.flexibleProviders === true;
   const strictPython = pythonRuntime && !flexibleDesktop;
 
@@ -145,7 +154,9 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
   const [enrolled, setEnrolled] = useState<string[]>([]);
   const [removedIds, setRemovedIds] = useState<Set<string>>(new Set());
   const [tests, setTests] = useState<Record<string, TestResult | 'pending'>>({});
+  const [localProbe, setLocalProbe] = useState<LocalProbeResult | 'loading' | null>(null);
   const fetchEpoch = useRef(0);
+  const probeEpoch = useRef(0);
   const formHeading = useRef<HTMLHeadingElement>(null);
 
   const visible = profiles.filter((p) => !removedIds.has(p.id));
@@ -197,6 +208,22 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     setSelectedModels([]); setQuery(''); setManualInput(''); setFailures([]);
   };
 
+  const probeLocal = async (endpoint: string) => {
+    const trimmed = endpoint.trim();
+    if (!flexibleDesktop || !trimmed || !isLoopbackEndpoint(trimmed)) {
+      setLocalProbe(null);
+      return;
+    }
+    const epoch = ++probeEpoch.current;
+    setLocalProbe('loading');
+    try {
+      const result = await request<LocalProbeResult>('provider.probeLocal', { endpoint: trimmed });
+      if (epoch === probeEpoch.current) setLocalProbe(result);
+    } catch {
+      if (epoch === probeEpoch.current) setLocalProbe(null);
+    }
+  };
+
   const changeEndpoint = (endpoint: string, usePreset = false, explicitProtocol?: ProviderProtocol) => {
     const preset = usePreset ? presets.find((item) => item.endpoint === endpoint) : undefined;
     const inferred = explicitProtocol ?? inferEndpointProtocol(endpoint);
@@ -215,6 +242,12 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     setShowKey(false);
     resetFetch();
     resetSelection();
+    if (usePreset && local && flexibleDesktop) {
+      void probeLocal(endpoint);
+    } else {
+      probeEpoch.current++;
+      setLocalProbe(null);
+    }
   };
 
   const openEdit = (p: Profile) => {
@@ -239,7 +272,14 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
     formHeading.current?.focus();
   };
 
-  const resetForm = () => { setForm(newForm(strictPython, flexibleDesktop)); setShowKey(false); resetFetch(); resetSelection(); };
+  const resetForm = () => {
+    setForm(newForm(strictPython, flexibleDesktop));
+    setShowKey(false);
+    probeEpoch.current++;
+    setLocalProbe(null);
+    resetFetch();
+    resetSelection();
+  };
 
   const pickModel = (modelId: string) => {
     const model = metadata.find((item) => item.id === modelId);
@@ -496,7 +536,7 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
         description={strictPython
           ? '选择已授权的端点和本机凭据，一次接入多个模型。'
           : flexibleDesktop
-            ? '自由接入任意模型端点（OpenAI / Anthropic / DeepSeek / 通义千问 / 中转站 / 本地 Ollama），密钥加密存于本机凭据库。'
+            ? '自由接入任意模型端点（OpenAI / Anthropic / DeepSeek / 通义千问 / 中转站 / 本地 OFM 与 Ollama），密钥加密存于本机凭据库。'
             : '接入 OpenAI 兼容端点，密钥仅存于本机，不上传。'}
       />
 
@@ -538,6 +578,52 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
               )}
             </Field>
           </div>
+          {flexibleDesktop && isLoopbackEndpoint(form.endpoint) && (
+            <div className="api-span2 api-local-probe" role="status" aria-label="本地网关状态">
+              <div className="api-local-probe-row">
+                <span className="api-local-status">
+                  <span
+                    className={`api-local-dot${localProbe === 'loading' ? ' probing' : localProbe?.reachable ? ' ready' : localProbe ? ' offline' : ''}`}
+                    aria-hidden
+                  />
+                  {localProbe === 'loading'
+                    ? '正在检测本机网关端口…'
+                    : localProbe?.reachable
+                      ? (localProbe.status === 'AUTH_REQUIRED'
+                        ? `本机 ${localProbe.port} 端口监听中（需密钥${localProbe.latencyMs ? `，${localProbe.latencyMs}ms` : ''}），粘贴网关密钥后可获取模型列表。`
+                        : isOfmGatewayEndpoint(form.endpoint)
+                          ? `本机 ${localProbe.port} 端口监听中${localProbe.latencyMs ? `（${localProbe.latencyMs}ms）` : ''}，粘贴 OFM 转发密钥后可获取模型列表。`
+                          : `本机 ${localProbe.port} 端口监听中${localProbe.latencyMs ? `（${localProbe.latencyMs}ms）` : ''}，可直接获取模型列表。`)
+                      : localProbe
+                        ? (isOfmGatewayEndpoint(form.endpoint)
+                          ? `本机 ${localProbe.port} 端口未监听。请在 DSH 设置 -> Our Free Model -> 本地转发 开启网关并复制密钥（独立版默认 18900）。`
+                          : `本机 ${localProbe.port} 端口未监听，请先启动对应本地服务。`)
+                        : '本机回环地址，可点击右侧检测服务是否已启动。'}
+                </span>
+                <button
+                  type="button"
+                  className="button"
+                  disabled={localProbe === 'loading'}
+                  onClick={() => void probeLocal(form.endpoint)}
+                >
+                  {localProbe === 'loading' ? <LoaderCircle size={14} className="spin" aria-hidden /> : <RefreshCw size={14} aria-hidden />}
+                  检测端口
+                </button>
+              </div>
+              {isOfmGatewayEndpoint(form.endpoint) && (
+                <div className="api-ofm-note-row">
+                  <p className="api-ofm-note">
+                    运行 axis-skills 演化对照时，建议在 OFM 关闭「省 Token 压缩」并固定单一模型，避免 combo 静默切换影响归因。
+                  </p>
+                  {onOpenOfm && (
+                    <button type="button" className="text-button" onClick={onOpenOfm}>
+                      打开 OFM 专属面板
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
           {flexibleDesktop && (
             <>
               <Field label="接口协议" hint="已按地址自动识别，可按需手动切换。">
@@ -690,7 +776,8 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
           ) : (
             <ProfileModelPicker models={models.length > 0 ? models : suggestedModels} connected={connected}
               selected={selectedModels.filter((id) => !connected.has(id))} onSelect={setSelectedModels}
-              query={query} onQuery={setQuery} manualInput={manualInput} onManualInput={setManualInput} />
+              query={query} onQuery={setQuery} manualInput={manualInput} onManualInput={setManualInput}
+              remainingSlots={pythonRuntime ? Math.max(0, 32 - visible.length) : undefined} />
           )}
           {(form.id || batchModels.length <= 1) && (
             <Field label="名称" hint={form.id ? undefined : '可选。留空时使用模型 ID。'}>

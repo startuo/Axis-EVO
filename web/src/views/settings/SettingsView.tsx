@@ -3,7 +3,7 @@ import { useState } from 'react';
 import type { Profile } from '@axis/protocol';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
-  BookOpen, Compass, FolderLock, Plug, Server, Shield, SlidersHorizontal, Sparkles, Terminal,
+  BookOpen, Compass, FolderLock, Plug, Radio, Server, Shield, SlidersHorizontal, Sparkles, Terminal,
   type LucideIcon,
 } from 'lucide-react';
 import { Skeleton } from '../../components/ui';
@@ -11,6 +11,7 @@ import { fadeUp, motionProps } from '../../lib/motion';
 import { EvolutionSection } from './sections/EvolutionSection';
 import { GuideSection } from './sections/GuideSection';
 import { McpSection } from './sections/McpSection';
+import { OfmGatewaySection } from './sections/OfmGatewaySection';
 import { PermissionsSection, WorkspacePermissionsSection } from './sections/PermissionsSection';
 import { PreferencesSection } from './sections/PreferencesSection';
 import { ProfilesSection } from './sections/ProfilesSection';
@@ -21,7 +22,7 @@ import { UpdatesSection } from './sections/UpdatesSection';
 import { useSettingsData } from './useSettingsData';
 import './settings.css';
 
-type SectionId = 'guide' | 'workspace' | 'sources' | 'execution' | 'profiles' | 'mcp' | 'permissions' | 'evolution' | 'preferences' | 'updates';
+type SectionId = 'guide' | 'workspace' | 'sources' | 'execution' | 'profiles' | 'ofm' | 'mcp' | 'permissions' | 'evolution' | 'preferences' | 'updates';
 
 const NAV: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'guide', label: '引导', icon: Compass },
@@ -29,6 +30,7 @@ const NAV: { id: SectionId; label: string; icon: LucideIcon }[] = [
   { id: 'sources', label: '资料来源', icon: BookOpen },
   { id: 'execution', label: '项目命令与验证', icon: Terminal },
   { id: 'profiles', label: '模型连接', icon: Plug },
+  { id: 'ofm', label: 'OFM 网关', icon: Radio },
   { id: 'mcp', label: 'MCP 服务器', icon: Server },
   { id: 'permissions', label: '权限', icon: Shield },
   { id: 'evolution', label: 'Skill 进化策略', icon: Sparkles },
@@ -46,8 +48,10 @@ export function SettingsView({ profiles, section, onNavigateSection }: {
   const [standaloneSection, setStandaloneSection] = useState<SectionId>();
   const reduce = useReducedMotion();
   const showMcp = import.meta.env.MODE === 'test' && !pythonRuntime;
+  const showOfm = pythonRuntime && providerCatalog?.flexibleProviders === true;
 
   const availableNav = NAV.filter((item) => (item.id !== 'mcp' || showMcp)
+    && (item.id !== 'ofm' || showOfm)
     && (!['sources', 'execution', 'updates'].includes(item.id) || pythonRuntime));
   const selected = section ?? standaloneSection;
   const active = availableNav.find((item) => item.id === selected)?.id
@@ -107,7 +111,10 @@ export function SettingsView({ profiles, section, onNavigateSection }: {
                 {active === 'sources' && pythonRuntime && <WorkspaceSourcesSection workspaces={workspaces} request={request} />}
                 {active === 'execution' && pythonRuntime && <WorkspaceExecutionSection workspaces={workspaces} request={request} />}
                 {active === 'profiles' && <ProfilesSection profiles={profiles} request={request}
-                  catalog={providerCatalog} pythonRuntime={pythonRuntime} />}
+                  catalog={providerCatalog} pythonRuntime={pythonRuntime}
+                  onOpenOfm={showOfm ? () => navigate('ofm') : undefined} />}
+                {active === 'ofm' && showOfm && <OfmGatewaySection profiles={profiles} settings={settings}
+                  request={request} catalog={providerCatalog} onOpenProfiles={() => navigate('profiles')} />}
                 {active === 'mcp' && showMcp && <McpSection />}
                 {active === 'permissions' && (pythonRuntime
                   ? <WorkspacePermissionsSection workspaces={workspaces} request={request} />

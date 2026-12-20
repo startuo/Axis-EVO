@@ -201,6 +201,18 @@ export class HttpAxisClient implements AxisClient {
         return this.assignProfiles((await this.get(PROVIDERS)).profiles);
       case 'profile.save':
         return this.saveProfile(params);
+      case 'profile.activate': {
+        const profileId = text(params.profileId);
+        const expectedRevision = number(params.revision);
+        const result = profileFrom(await this.post(
+          `${PROVIDERS}/${enc(profileId)}/activate`,
+          expectedRevision !== undefined ? { expectedRevision } : {},
+        ));
+        this.updateProfile(result);
+        this.runtimeSettings = { ...this.runtimeSettings, defaultProfileId: id.parse(result.id) };
+        this.emit({ type: 'settings.updated', settings: this.localSettings });
+        return result;
+      }
       case 'profile.delete': {
         const profileId = text(params.profileId);
         const result = await this.post(`${PROVIDERS}/${enc(profileId)}/archive`, {});
@@ -219,6 +231,8 @@ export class HttpAxisClient implements AxisClient {
         });
       case 'provider.deleteCredential':
         return this.post('/api/runtime/credentials/delete', { credentialRef: params.credentialRef });
+      case 'provider.probeLocal':
+        return this.post(`${PROVIDERS}/probe-local`, { endpoint: params.endpoint });
       case 'profile.test':
       case 'provider.listModels': {
         if (method === 'provider.listModels' && !text(params.profileId) && text(params.endpoint)) {

@@ -1,8 +1,9 @@
 """Immutable nonsecret provider revisions and restricted Core adapter reuse."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
+import http.client
 import os
 import re
 import sqlite3
@@ -17,7 +18,7 @@ from .runtime_config import (is_loopback_host, normalize_flexible_endpoint, prov
                              validate_endpoint, validate_flexible_proxy, validate_gateway_endpoint,
                              validate_gateway_model)
 from .local_gateway import LocalGatewayPlanningAdapter
-from .provider_network import (FlexibleHTTPPlanningAdapter, RoutedPlanningAdapter,
+from .provider_network import (FlexibleHTTPPlanningAdapter, MAX_DISCOVERY_RESPONSE_BYTES, RoutedPlanningAdapter,
                                connection_diagnostic, request_provider_json,
                                SENSITIVE_PATTERN, RestrictedPlanningAdapter,
                                configured_credential, sensitive_input, require_public_addresses)
@@ -29,6 +30,7 @@ from .provider_credentials import LOCAL_NO_AUTH_REF, validate_credential_recipie
 MAX_PROFILES = 32
 MAX_ARCHIVED_PROFILES = 128
 MAX_PROFILE_REVISIONS = 100
+MAX_FLEXIBLE_DISCOVERY_MODELS = 1024
 _FIELDS = {"name", "protocol", "endpoint", "modelId", "credentialRef", "timeout"}
 _PROFILE_OPTIONS = {"contextWindow", "reasoningEffort", "maxOutputTokens", "promptCache", "proxy"}
 _PROXY = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
@@ -699,6 +701,57 @@ class ProviderStore:
         if sensitive_input(text, tuple(self._credential_map().values())) or (pending is not None and pending.value in text):
             raise ApiError("SENSITIVE_INPUT", "Sensitive input is unavailable to the Web runtime.")
 
+    def probe_local_gateway(self, body):
+        """只读探测本机回环 HTTP 网关存活状态，绝不读取第三方配置或凭据。"""
+        if not self.config.flexible_providers:
+            raise ApiError('PROVIDER_POLICY', 'Local gateway probing requires flexible provider mode.', 403)
+        if type(body) is not dict or type(body.get('endpoint')) is not str or not body['endpoint'].strip():
+            raise ApiError('INVALID_PROVIDER_PROFILE', 'Provide a local loopback endpoint URL.', 400)
+        parsed = urlsplit(body['endpoint'].strip())
+        if (parsed.scheme != 'http' or not is_loopback_host(parsed.hostname)
+                or parsed.username or parsed.password or parsed.query or parsed.fragment):
+            raise ApiError('INVALID_PROVIDER_PROFILE', 'Only literal loopback HTTP endpoints may be probed.', 400)
+        try:
+            port = parsed.port or 80
+        except ValueError:
+            raise ApiError('INVALID_PROVIDER_PROFILE', 'Invalid loopback gateway port.', 400) from None
+        if not 1 <= port <= 65535:
+            raise ApiError('INVALID_PROVIDER_PROFILE', 'Invalid loopback gateway port.', 400)
+        connect_host = '127.0.0.1' if (parsed.hostname or '').lower() == 'localhost' else parsed.hostname
+        started = time.monotonic()
+
+        def probe_once(path):
+            conn = None
+            try:
+                conn = http.client.HTTPConnection(connect_host, port, timeout=2.0)
+                conn.request('GET', path, headers={
+                    'Accept': 'application/json', 'Accept-Encoding': 'identity', 'Connection': 'close',
+                })
+                resp = conn.getresponse()
+                resp.read(16 * 1024)
+                return resp.status
+            finally:
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except OSError:
+                        pass
+
+        try:
+            http_status = probe_once('/health')
+            if http_status in (404, 405):
+                http_status = probe_once('/v1/models')
+            latency_ms = max(1, int((time.monotonic() - started) * 1000))
+            if 200 <= http_status < 300:
+                state = 'READY'
+            elif http_status in (401, 403):
+                state = 'AUTH_REQUIRED'
+            else:
+                state = 'READY'
+            return {'reachable': True, 'status': state, 'port': port, 'httpStatus': http_status, 'latencyMs': latency_ms}
+        except (OSError, http.client.HTTPException):
+            return {'reachable': False, 'status': 'OFFLINE', 'port': port, 'httpStatus': None, 'latencyMs': None}
+
     def discover_ad_hoc(self, body):
         """Discover models directly from a Base URL + inline/stored key before saving."""
         if not self.config.flexible_providers:
@@ -741,6 +794,7 @@ class ProviderStore:
         delegate = FlexibleHTTPPlanningAdapter(
             endpoint=endpoint, model_id='discovery', api_key_env='',
             adapter_name='discovery', timeout_seconds=30, proxy_spec=proxy_spec,
+            max_response_bytes=MAX_DISCOVERY_RESPONSE_BYTES,
         )
         try:
             response = request_provider_json(delegate, 'GET', models_path, headers)
@@ -750,16 +804,21 @@ class ProviderStore:
                     return {'status': 'MANUAL_CONFIGURATION', 'modelIds': [], 'models': [], 'excludedCount': 0}
                 raise PlanningTransportError('transport_json')
             models = []
-            for entry in data[:512]:
+            excluded = 0
+            for entry in data[:MAX_FLEXIBLE_DISCOVERY_MODELS]:
                 if type(entry) is dict and type(entry.get('id')) is str and entry['id'].strip():
                     try:
                         models.append(_model_metadata(entry))
                     except ValueError:
-                        continue
+                        excluded += 1
+                else:
+                    excluded += 1
+            if len(data) > MAX_FLEXIBLE_DISCOVERY_MODELS:
+                excluded += len(data) - MAX_FLEXIBLE_DISCOVERY_MODELS
             by_id = {m['id']: m for m in models}
             ids = sorted(by_id)
             return {'status': 'DISCOVERED', 'modelIds': ids,
-                    'models': [by_id[m] for m in ids], 'excludedCount': 0}
+                    'models': [by_id[m] for m in ids], 'excludedCount': excluded}
         except PlanningTransportError as error:
             if error.status_code in (404, 405, 501) or protocol == 'anthropic-compatible' and error.status_code == 400:
                 return {'status': 'MANUAL_CONFIGURATION', 'modelIds': [], 'models': [], 'excludedCount': 0}
@@ -790,12 +849,31 @@ class ProviderStore:
             else:
                 endpoint_path = urlsplit(snapshot['endpoint']).path
                 path = endpoint_path.removesuffix('/chat/completions') + '/models'
-                response = request_provider_json(adapter.delegate, 'GET', path, _provider_headers(adapter))
-                self.check_text(canonical_json_bytes(response).decode('utf-8'))
+                delegate = (replace(adapter.delegate, max_response_bytes=MAX_DISCOVERY_RESPONSE_BYTES)
+                            if self.config.flexible_providers and isinstance(adapter.delegate, FlexibleHTTPPlanningAdapter)
+                            else adapter.delegate)
+                response = request_provider_json(delegate, 'GET', path, _provider_headers(adapter))
+                if not self.config.flexible_providers:
+                    self.check_text(canonical_json_bytes(response).decode('utf-8'))
                 data = response.get('data')
-                if type(data) is not list or len(data) > 512:
-                    raise PlanningTransportError('transport_json')
-                models = [_model_metadata(model) for model in data]
+                if self.config.flexible_providers:
+                    if type(data) is not list:
+                        raise PlanningTransportError('transport_json')
+                    models = []
+                    for entry in data[:MAX_FLEXIBLE_DISCOVERY_MODELS]:
+                        if type(entry) is dict and type(entry.get('id')) is str and entry['id'].strip():
+                            try:
+                                models.append(_model_metadata(entry))
+                            except ValueError:
+                                excluded += 1
+                        else:
+                            excluded += 1
+                    if len(data) > MAX_FLEXIBLE_DISCOVERY_MODELS:
+                        excluded += len(data) - MAX_FLEXIBLE_DISCOVERY_MODELS
+                else:
+                    if type(data) is not list or len(data) > 512:
+                        raise PlanningTransportError('transport_json')
+                    models = [_model_metadata(model) for model in data]
             for model in models:
                 self.check_text(model['id'])
         except (TypeError, KeyError, ValueError):

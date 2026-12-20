@@ -20,8 +20,40 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { label: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1', protocol: 'openai-compatible' },
   { label: '硅基流动', endpoint: 'https://api.siliconflow.cn/v1', protocol: 'openai-compatible' },
   { label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai', protocol: 'openai-compatible' },
+  { label: 'OFM 网关 (DSH)', endpoint: 'http://127.0.0.1:18899/v1', protocol: 'openai-compatible' },
+  { label: 'OFM 网关 (独立版)', endpoint: 'http://127.0.0.1:18900/v1', protocol: 'openai-compatible' },
   { label: '本地 Ollama', endpoint: 'http://127.0.0.1:11434/v1', protocol: 'local-gateway' },
 ];
+
+export function isOfmGatewayEndpoint(url: string): boolean {
+  try {
+    const parsed = new URL(url.trim());
+    return isLoopbackEndpoint(url) && (parsed.port === '18899' || parsed.port === '18900');
+  } catch {
+    return false;
+  }
+}
+
+export function isOfmComboModel(modelId: string): boolean {
+  return modelId.trim().toLowerCase().startsWith('combo:');
+}
+
+export function formatOfmProfileName(modelId: string): string {
+  const trimmed = modelId.trim();
+  if (isOfmComboModel(trimmed)) {
+    return `OFM 路由链 ${trimmed.slice(6)}`;
+  }
+  const slash = trimmed.indexOf('/');
+  const shortName = slash >= 0 ? trimmed.slice(slash + 1) : trimmed;
+  return `OFM ${shortName}`.slice(0, 64);
+}
+
+export function formatContextK(tokens?: number): string | null {
+  if (!tokens || !Number.isFinite(tokens) || tokens <= 0) return null;
+  if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (tokens >= 1024) return `${Math.round(tokens / 1024)}K`;
+  return String(tokens);
+}
 
 export function isLoopbackEndpoint(url: string): boolean {
   try {
@@ -79,6 +111,8 @@ export function endpointDisplayName(endpoint: string): string {
   try {
     const parsed = new URL(norm);
     const host = parsed.hostname;
+    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '18899') return 'OFM 网关 (DSH)';
+    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '18900') return 'OFM 网关 (独立版)';
     if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '11434') return '本地 Ollama';
     if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '9') return '离线演示';
     return (Object.hasOwn(PROVIDER_HOSTS, host) ? PROVIDER_HOSTS[host] : undefined) ?? parsed.host;
@@ -90,16 +124,22 @@ export function endpointDisplayName(endpoint: string): string {
 /** 根据模型 ID 推断轻量厂商标签（用于多选列表快速辨识）。 */
 export function inferModelVendor(modelId: string): string | null {
   const m = modelId.toLowerCase();
+  if (m.startsWith('combo:')) return '路由链';
   if (m.includes('deepseek')) return 'DeepSeek';
   if (m.includes('qwen') || m.includes('qwq')) return 'Qwen';
   if (m.includes('claude')) return 'Claude';
-  if (m.includes('gpt') || /^o[134](-|$)/.test(m)) return 'OpenAI';
+  if (m.includes('gpt') || m.startsWith('openai/') || /(^|\/)o[134](-|$)/.test(m)) return 'OpenAI';
   if (m.includes('gemini')) return 'Gemini';
   if (m.includes('glm')) return 'GLM';
   if (m.includes('kimi') || m.includes('moonshot')) return 'Kimi';
   if (m.includes('llama')) return 'Llama';
   if (m.includes('mistral') || m.includes('codestral')) return 'Mistral';
   if (m.includes('minimax')) return 'MiniMax';
+  if (m.includes('grok')) return 'Grok';
+  if (m.includes('doubao')) return '豆包';
+  if (m.includes('hunyuan')) return '混元';
+  if (m.includes('step')) return '阶跃';
+  if (m.includes('opencode') || m.includes('kilo')) return '免费车道';
   return null;
 }
 

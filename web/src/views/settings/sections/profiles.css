@@ -27,6 +27,35 @@
   border-color: var(--accent-brand); background: var(--accent-brand-soft); color: var(--text-primary);
 }
 
+.api-local-probe {
+  display: grid; gap: 6px; padding: 10px 12px; border-radius: var(--radius-btn);
+  background: var(--bg-input); border: 1px solid var(--border-subtle);
+}
+.api-local-probe-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.api-local-status {
+  display: inline-flex; align-items: center; gap: 8px; flex: 1; min-width: 200px;
+  font-size: var(--fs-label); color: var(--text-secondary); line-height: 1.45;
+}
+.api-local-dot {
+  width: 8px; height: 8px; border-radius: 999px; flex: none; background: var(--text-muted);
+}
+.api-local-dot.ready { background: var(--accent-success); }
+.api-local-dot.offline { background: var(--accent-warn); }
+.api-local-dot.probing { background: var(--accent-info); }
+.api-ofm-note-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+}
+.api-ofm-note {
+  margin: 0; font-size: var(--fs-label); color: var(--text-muted); line-height: 1.45; flex: 1; min-width: 220px;
+}
+.api-vendor-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.api-vendor-chips .chip { cursor: pointer; font-size: var(--fs-label); }
+.api-vendor-chips .chip[aria-pressed='true'] {
+  border-color: var(--accent-brand); background: var(--accent-brand-soft); color: var(--text-primary);
+}
+
 .api-key-wrap { position: relative; display: flex; flex: 1; min-width: 0; }
 .api-key-wrap .set-input { padding-right: 40px; }
 .api-key-toggle {
