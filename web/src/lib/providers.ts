@@ -20,15 +20,18 @@ export const PROVIDER_PRESETS: ProviderPreset[] = [
   { label: 'OpenRouter', endpoint: 'https://openrouter.ai/api/v1', protocol: 'openai-compatible' },
   { label: '硅基流动', endpoint: 'https://api.siliconflow.cn/v1', protocol: 'openai-compatible' },
   { label: 'Google Gemini', endpoint: 'https://generativelanguage.googleapis.com/v1beta/openai', protocol: 'openai-compatible' },
-  { label: 'OFM 网关 (DSH)', endpoint: 'http://127.0.0.1:18899/v1', protocol: 'openai-compatible' },
-  { label: 'OFM 网关 (独立版)', endpoint: 'http://127.0.0.1:18900/v1', protocol: 'openai-compatible' },
+  { label: 'OFM 免费车道 (18899)', endpoint: 'http://127.0.0.1:18899/v1', protocol: 'openai-compatible' },
+  { label: 'OFM 渠道网关 (8326)', endpoint: 'http://127.0.0.1:8326/v1', protocol: 'openai-compatible' },
+  { label: 'OFM 独立版 (18900)', endpoint: 'http://127.0.0.1:18900/v1', protocol: 'openai-compatible' },
   { label: '本地 Ollama', endpoint: 'http://127.0.0.1:11434/v1', protocol: 'local-gateway' },
 ];
+
+const OFM_GATEWAY_PORTS = new Set(['18899', '8326', '18326', '18900']);
 
 export function isOfmGatewayEndpoint(url: string): boolean {
   try {
     const parsed = new URL(url.trim());
-    return isLoopbackEndpoint(url) && (parsed.port === '18899' || parsed.port === '18900');
+    return isLoopbackEndpoint(url) && OFM_GATEWAY_PORTS.has(parsed.port);
   } catch {
     return false;
   }
@@ -111,14 +114,67 @@ export function endpointDisplayName(endpoint: string): string {
   try {
     const parsed = new URL(norm);
     const host = parsed.hostname;
-    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '18899') return 'OFM 网关 (DSH)';
-    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '18900') return 'OFM 网关 (独立版)';
+    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '18899') return 'OFM 免费车道 (18899)';
+    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '8326') return 'OFM 渠道网关 (8326)';
+    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '18326') return 'OFM 局域网中继 (18326)';
+    if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '18900') return 'OFM 独立版 (18900)';
     if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '11434') return '本地 Ollama';
     if ((host === '127.0.0.1' || host === 'localhost') && parsed.port === '9') return '离线演示';
     return (Object.hasOwn(PROVIDER_HOSTS, host) ? PROVIDER_HOSTS[host] : undefined) ?? parsed.host;
   } catch {
     return norm || '自定义端点';
   }
+}
+
+export interface OfmChannelDescriptor {
+  key: string;
+  label: string;
+  groupTag: string;
+  accountManaged: boolean;
+}
+
+const KNOWN_OFM_CHANNELS: Record<string, Omit<OfmChannelDescriptor, 'key'>> = {
+  combo: { label: 'OFM 路由链', groupTag: '自动降级 / 轮询', accountManaged: false },
+  'ofm-combo': { label: 'OFM 路由链', groupTag: '自动降级 / 轮询', accountManaged: false },
+  workbuddy: { label: 'WorkBuddy 国际版', groupTag: '腾讯账号渠道', accountManaged: true },
+  qoder: { label: 'Qoder', groupTag: '阿里系账号渠道', accountManaged: true },
+  qodercn: { label: 'Qoder 中国版', groupTag: '阿里系国内站', accountManaged: true },
+  trae: { label: 'TRAE', groupTag: '字节账号渠道', accountManaged: true },
+  cline: { label: 'Cline', groupTag: 'Cline 账号渠道', accountManaged: true },
+  lobsterai: { label: 'LobsterAI', groupTag: '有道账号渠道', accountManaged: true },
+  loomy: { label: 'Loomy', groupTag: '讯飞账号渠道', accountManaged: true },
+  raccoon: { label: 'Raccoon', groupTag: '商汤账号渠道', accountManaged: true },
+  minimax: { label: 'MiniMax Code', groupTag: 'MiniMax 国内站', accountManaged: true },
+  minimaxintl: { label: 'MiniMax 国际版', groupTag: 'MiniMax 国际站', accountManaged: true },
+  zcode: { label: 'ZCode', groupTag: '智谱账号渠道', accountManaged: true },
+  gemini: { label: 'Gemini Code Assist', groupTag: 'Google 账号渠道', accountManaged: true },
+  opencode: { label: 'OpenCode 免费车道', groupTag: '公共免费网关', accountManaged: false },
+  kilo: { label: 'Kilo 免费池', groupTag: '公共免费网关', accountManaged: false },
+  eac: { label: 'EAC 协付通道', groupTag: '桌面端协付', accountManaged: true },
+};
+
+/** 优先按 OFM 返回的 owned_by 与模型 ID 渠道前缀归类，彻底消除无分类堆积。 */
+export function resolveOfmChannel(modelId: string, ownedBy?: string): OfmChannelDescriptor {
+  const trimmed = modelId.trim();
+  if (isOfmComboModel(trimmed)) {
+    return { key: 'combo', ...KNOWN_OFM_CHANNELS.combo };
+  }
+  const ownerKey = (ownedBy ?? '').trim().toLowerCase();
+  if (ownerKey && Object.hasOwn(KNOWN_OFM_CHANNELS, ownerKey)) {
+    return { key: ownerKey, ...KNOWN_OFM_CHANNELS[ownerKey] };
+  }
+  const slash = trimmed.indexOf('/');
+  const prefix = slash > 0 ? trimmed.slice(0, slash).toLowerCase() : '';
+  if (prefix && Object.hasOwn(KNOWN_OFM_CHANNELS, prefix)) {
+    return { key: prefix, ...KNOWN_OFM_CHANNELS[prefix] };
+  }
+  if (ownerKey) {
+    return { key: ownerKey, label: ownerKey, groupTag: 'OFM 渠道', accountManaged: false };
+  }
+  if (prefix) {
+    return { key: prefix, label: prefix, groupTag: 'OFM 聚合渠道', accountManaged: false };
+  }
+  return { key: 'default', label: '通用通道', groupTag: 'OFM 网关', accountManaged: false };
 }
 
 /** 根据模型 ID 推断轻量厂商标签（用于多选列表快速辨识）。 */
@@ -130,15 +186,18 @@ export function inferModelVendor(modelId: string): string | null {
   if (m.includes('claude')) return 'Claude';
   if (m.includes('gpt') || m.startsWith('openai/') || /(^|\/)o[134](-|$)/.test(m)) return 'OpenAI';
   if (m.includes('gemini')) return 'Gemini';
-  if (m.includes('glm')) return 'GLM';
+  if (m.includes('glm') || m.includes('zcode')) return 'GLM';
   if (m.includes('kimi') || m.includes('moonshot')) return 'Kimi';
   if (m.includes('llama')) return 'Llama';
   if (m.includes('mistral') || m.includes('codestral')) return 'Mistral';
   if (m.includes('minimax')) return 'MiniMax';
   if (m.includes('grok')) return 'Grok';
-  if (m.includes('doubao')) return '豆包';
+  if (m.includes('doubao') || m.includes('seed-')) return '豆包';
   if (m.includes('hunyuan')) return '混元';
   if (m.includes('step')) return '阶跃';
+  if (m.includes('mimo')) return 'MiMo';
+  if (m.includes('nemotron') || m.includes('nvidia')) return 'NVIDIA';
+  if (m.includes('cohere') || m.includes('command-')) return 'Cohere';
   if (m.includes('opencode') || m.includes('kilo')) return '免费车道';
   return null;
 }

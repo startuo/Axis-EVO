@@ -1,5 +1,6 @@
 """Immutable nonsecret provider revisions and restricted Core adapter reuse."""
 
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import hashlib
@@ -31,6 +32,13 @@ MAX_PROFILES = 32
 MAX_ARCHIVED_PROFILES = 128
 MAX_PROFILE_REVISIONS = 100
 MAX_FLEXIBLE_DISCOVERY_MODELS = 1024
+_OFM_CHANNELS = (
+    ('dsh-free', 18899, 'http://127.0.0.1:18899/v1'),
+    ('dsh-channels', 8326, 'http://127.0.0.1:8326/v1'),
+    ('dsh-relay', 18326, 'http://127.0.0.1:18326/v1'),
+    ('standalone', 18900, 'http://127.0.0.1:18900/v1'),
+)
+_OFM_PRIORITY = ('dsh-free', 'standalone', 'dsh-channels', 'dsh-relay')
 _FIELDS = {"name", "protocol", "endpoint", "modelId", "credentialRef", "timeout"}
 _PROFILE_OPTIONS = {"contextWindow", "reasoningEffort", "maxOutputTokens", "promptCache", "proxy"}
 _PROXY = re.compile(r"http://127\.0\.0\.1:([1-9][0-9]{0,4})\Z")
@@ -238,15 +246,49 @@ def _provider_headers(adapter):
     return {'Authorization': 'Bearer ' + key}
 
 
-def _model_metadata(model):
-    info = {'id': validate_gateway_model(model['id'])}
+def _model_metadata(model, *, flexible=False):
+    raw_id = model.get('id')
+    if flexible:
+        if type(raw_id) is not str:
+            raise ValueError('Invalid model identity')
+        cleaned_id = raw_id.strip()
+        if not cleaned_id or any(c.isspace() for c in cleaned_id):
+            raise ValueError('Invalid model identity')
+        model_id = _safe_text(cleaned_id, 128)
+    else:
+        model_id = validate_gateway_model(raw_id)
+    info = {'id': model_id}
     for remote, local, lower, upper in (
         ('context_window', 'contextWindow', 256, 16_000_000),
         ('max_output_tokens', 'maxOutputTokens', 1, 1_000_000),
+        ('max_tokens', 'maxOutputTokens', 1, 1_000_000),
     ):
+        if local in info:
+            continue
         value = model.get(remote)
         if type(value) is int and lower <= value <= upper:
             info[local] = value
+    if flexible:
+        owned_by = model.get('owned_by')
+        if type(owned_by) is str and owned_by.strip():
+            try:
+                info['ownedBy'] = _safe_text(owned_by.strip(), 64)
+            except ValueError:
+                pass
+        display_name = model.get('name')
+        if type(display_name) is str and display_name.strip():
+            try:
+                info['displayName'] = _safe_text(display_name.strip(), 120)
+            except ValueError:
+                pass
+        modalities = model.get('input')
+        if type(modalities) is list:
+            clean_mods = []
+            for item in modalities[:6]:
+                if type(item) is str and item.strip() and len(item.strip()) <= 16:
+                    clean_mods.append(item.strip().lower())
+            if clean_mods:
+                info['inputModalities'] = clean_mods
     return info
 
 
@@ -701,29 +743,14 @@ class ProviderStore:
         if sensitive_input(text, tuple(self._credential_map().values())) or (pending is not None and pending.value in text):
             raise ApiError("SENSITIVE_INPUT", "Sensitive input is unavailable to the Web runtime.")
 
-    def probe_local_gateway(self, body):
-        """只读探测本机回环 HTTP 网关存活状态，绝不读取第三方配置或凭据。"""
-        if not self.config.flexible_providers:
-            raise ApiError('PROVIDER_POLICY', 'Local gateway probing requires flexible provider mode.', 403)
-        if type(body) is not dict or type(body.get('endpoint')) is not str or not body['endpoint'].strip():
-            raise ApiError('INVALID_PROVIDER_PROFILE', 'Provide a local loopback endpoint URL.', 400)
-        parsed = urlsplit(body['endpoint'].strip())
-        if (parsed.scheme != 'http' or not is_loopback_host(parsed.hostname)
-                or parsed.username or parsed.password or parsed.query or parsed.fragment):
-            raise ApiError('INVALID_PROVIDER_PROFILE', 'Only literal loopback HTTP endpoints may be probed.', 400)
-        try:
-            port = parsed.port or 80
-        except ValueError:
-            raise ApiError('INVALID_PROVIDER_PROFILE', 'Invalid loopback gateway port.', 400) from None
-        if not 1 <= port <= 65535:
-            raise ApiError('INVALID_PROVIDER_PROFILE', 'Invalid loopback gateway port.', 400)
-        connect_host = '127.0.0.1' if (parsed.hostname or '').lower() == 'localhost' else parsed.hostname
+    def _probe_loopback_port(self, connect_host, port, *, timeout=2.0):
+        """对已校验的字面量回环端口执行只读 /health -> /v1/models 探活。"""
         started = time.monotonic()
 
         def probe_once(path):
             conn = None
             try:
-                conn = http.client.HTTPConnection(connect_host, port, timeout=2.0)
+                conn = http.client.HTTPConnection(connect_host, port, timeout=timeout)
                 conn.request('GET', path, headers={
                     'Accept': 'application/json', 'Accept-Encoding': 'identity', 'Connection': 'close',
                 })
@@ -751,6 +778,41 @@ class ProviderStore:
             return {'reachable': True, 'status': state, 'port': port, 'httpStatus': http_status, 'latencyMs': latency_ms}
         except (OSError, http.client.HTTPException):
             return {'reachable': False, 'status': 'OFFLINE', 'port': port, 'httpStatus': None, 'latencyMs': None}
+
+    def probe_local_gateway(self, body):
+        """只读探测本机回环 HTTP 网关存活状态，绝不读取第三方配置或凭据。"""
+        if not self.config.flexible_providers:
+            raise ApiError('PROVIDER_POLICY', 'Local gateway probing requires flexible provider mode.', 403)
+        if type(body) is not dict or type(body.get('endpoint')) is not str or not body['endpoint'].strip():
+            raise ApiError('INVALID_PROVIDER_PROFILE', 'Provide a local loopback endpoint URL.', 400)
+        parsed = urlsplit(body['endpoint'].strip())
+        if (parsed.scheme != 'http' or not is_loopback_host(parsed.hostname)
+                or parsed.username or parsed.password or parsed.query or parsed.fragment):
+            raise ApiError('INVALID_PROVIDER_PROFILE', 'Only literal loopback HTTP endpoints may be probed.', 400)
+        try:
+            port = parsed.port or 80
+        except ValueError:
+            raise ApiError('INVALID_PROVIDER_PROFILE', 'Invalid loopback gateway port.', 400) from None
+        if not 1 <= port <= 65535:
+            raise ApiError('INVALID_PROVIDER_PROFILE', 'Invalid loopback gateway port.', 400)
+        connect_host = '127.0.0.1' if (parsed.hostname or '').lower() == 'localhost' else parsed.hostname
+        return self._probe_loopback_port(connect_host, port, timeout=2.0)
+
+    def scan_ofm_gateways(self):
+        """并行只读扫描本机 4 个固定 OFM 回环端口（18899/8326/18326/18900），零配置读取。"""
+        if not self.config.flexible_providers:
+            raise ApiError('PROVIDER_POLICY', 'OFM gateway scanning requires flexible provider mode.', 403)
+
+        def check_one(item):
+            channel_id, port, endpoint = item
+            probed = self._probe_loopback_port('127.0.0.1', port, timeout=1.0)
+            return {'id': channel_id, 'endpoint': endpoint, **probed}
+
+        with ThreadPoolExecutor(max_workers=len(_OFM_CHANNELS)) as pool:
+            channels = list(pool.map(check_one, _OFM_CHANNELS))
+        by_id = {row['id']: row for row in channels}
+        recommended = next((cid for cid in _OFM_PRIORITY if by_id.get(cid, {}).get('reachable')), None)
+        return {'channels': channels, 'recommendedId': recommended}
 
     def discover_ad_hoc(self, body):
         """Discover models directly from a Base URL + inline/stored key before saving."""
@@ -808,7 +870,7 @@ class ProviderStore:
             for entry in data[:MAX_FLEXIBLE_DISCOVERY_MODELS]:
                 if type(entry) is dict and type(entry.get('id')) is str and entry['id'].strip():
                     try:
-                        models.append(_model_metadata(entry))
+                        models.append(_model_metadata(entry, flexible=True))
                     except ValueError:
                         excluded += 1
                 else:
@@ -863,7 +925,7 @@ class ProviderStore:
                     for entry in data[:MAX_FLEXIBLE_DISCOVERY_MODELS]:
                         if type(entry) is dict and type(entry.get('id')) is str and entry['id'].strip():
                             try:
-                                models.append(_model_metadata(entry))
+                                models.append(_model_metadata(entry, flexible=True))
                             except ValueError:
                                 excluded += 1
                         else:

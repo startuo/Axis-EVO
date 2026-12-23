@@ -12,6 +12,17 @@ export interface ThemeSyncPayload extends AppearancePreference, FrameColors {
 
 export type WindowMode = 'workbench' | 'sidebar';
 
+export interface OfmStandaloneInfo {
+  installed: boolean;
+  executablePath: string | null;
+}
+
+export interface OfmLaunchResult {
+  launched: boolean;
+  executablePath?: string;
+  error?: string;
+}
+
 export interface AxisDesktopBridge {
   readonly isElectron: true;
   readonly frameless: true;
@@ -27,5 +38,7 @@ export interface AxisDesktopBridge {
   notifyFrameReady(colors?: FrameColors): void;
   pickDirectory(): Promise<string | null>;
   openExternal(url: string): Promise<void>;
+  detectOfmStandalone?(): Promise<OfmStandaloneInfo>;
+  launchOfmStandalone?(): Promise<OfmLaunchResult>;
   onLockThesis(listener: () => void): () => void;
 }

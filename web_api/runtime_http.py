@@ -502,6 +502,8 @@ class RuntimeHandler(WorkbenchHandler):
                 result = runtime.providers.discover_ad_hoc(body)
             elif parts == ["api", "runtime", "providers", "probe-local"]:
                 result = runtime.providers.probe_local_gateway(body)
+            elif parts == ["api", "runtime", "providers", "scan-ofm"] and body == {}:
+                result = runtime.providers.scan_ofm_gateways()
             elif (len(parts) == 7 and parts[:3] == ['api', 'runtime', 'providers']
                     and parts[4] == 'revisions' and parts[6] == 'models' and body == {}
                     and parts[5].isascii() and parts[5].isdecimal() and len(parts[5]) < 8):

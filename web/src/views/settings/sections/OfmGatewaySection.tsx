@@ -1,27 +1,30 @@
 /**
  * OFM 本地网关专属支持页（类 DSH 插件体验，外部松耦合 HTTP 适配）：
- * - 复用用户本机已运行的 DSH OFM 转发（18899）或独立版（18900），绝不读写 ~/.dsh/ 配置或凭据
- * - 提供网关健康状态、170+ 模型车道看板、一键接入/测速/设为默认、32 槽位配额可视化与 axis-skills 演化协同
+ * - 自动并行扫描本机 4 个标准 OFM 端口（18899 免费车道 / 8326 渠道网关 / 18326 局域网中继 / 18900 独立版）
+ * - 打开页面自动选中在线通道，自动复用对应端口加密保存的 Windows 凭据引用并拉取模型目录
+ * - 支持 Electron 一键拉起本机已安装的 OFM 独立版客户端；绝不读写 ~/.dsh/ 配置与凭据
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Profile, ProviderProtocol, Settings } from '@axis/protocol';
 import {
-  Check, Copy, ExternalLink, Eye, EyeOff, FlaskConical, KeyRound, LoaderCircle,
-  Plus, Radio, RefreshCw, Search, Star, Trash2, Zap,
+  Check, ChevronDown, ChevronRight, Copy, ExternalLink, Eye, EyeOff, FlaskConical, KeyRound,
+  LoaderCircle, Play, Plus, Radio, RefreshCw, Search, Star, Trash2, Zap,
 } from 'lucide-react';
 import { useToast } from '../../../components/Toasts';
 import { getAxisDesktop } from '../../../lib/desktopBridge';
 import {
   formatContextK, formatOfmProfileName, inferModelVendor, isLoopbackEndpoint,
-  isOfmComboModel, isOfmGatewayEndpoint, normalizeEndpoint,
+  isOfmComboModel, isOfmGatewayEndpoint, normalizeEndpoint, resolveOfmChannel,
 } from '../../../lib/providers';
 import { diagnosticFromError, diagnosticMessage, type ModelMetadata, type ProviderCatalog } from '../native';
 import { EmptyHint, Field, SectionHeader, Select, TextInput } from '../ui';
 import './ofmGateway.css';
 
 type RequestFn = <T = unknown>(method: string, params?: Record<string, unknown>) => Promise<T>;
-type SourceMode = 'dsh' | 'standalone' | 'custom';
+type ChannelId = 'dsh-free' | 'dsh-channels' | 'dsh-relay' | 'standalone';
+type SourceMode = ChannelId | 'custom';
 type OfmTab = 'pool' | 'connected' | 'evolve';
+type PoolGroupMode = 'channel' | 'vendor';
 type OfmProtocol = Extract<ProviderProtocol, 'openai-compatible' | 'anthropic-compatible'>;
 
 interface LocalProbeResult {
@@ -30,6 +33,16 @@ interface LocalProbeResult {
   port: number;
   httpStatus?: number | null;
   latencyMs?: number | null;
+}
+
+interface ScannedChannel extends LocalProbeResult {
+  id: ChannelId;
+  endpoint: string;
+}
+
+interface ScanOfmResponse {
+  channels: ScannedChannel[];
+  recommendedId: ChannelId | null;
 }
 
 interface DiscoverResponse {
@@ -47,35 +60,64 @@ interface TestResult {
   diagnosticCode?: string;
 }
 
+interface SavedCredentialResult {
+  credentialRef?: string;
+  configured?: boolean;
+}
+
 interface OfmPrefs {
   sourceMode: SourceMode;
   customEndpoint: string;
   protocol: OfmProtocol;
   dshConsoleUrl: string;
+  /** 仅保存非敏感的后端凭据引用 ID（key_...），绝不保存明文 API 密钥。 */
+  portCredentialRefs: Record<string, string>;
 }
 
+interface ChannelMeta {
+  id: ChannelId;
+  shortLabel: string;
+  port: number;
+  endpoint: string;
+  scope: string;
+}
+
+const OFM_CHANNEL_META: readonly ChannelMeta[] = [
+  { id: 'dsh-free', shortLabel: '免费车道 18899', port: 18899, endpoint: 'http://127.0.0.1:18899/v1', scope: '免费车道 / Kilo / EAC / combo 路由链' },
+  { id: 'dsh-channels', shortLabel: '渠道网关 8326', port: 8326, endpoint: 'http://127.0.0.1:8326/v1', scope: 'DSH 10 账号渠道模型（TRAE / Qoder / Cline 等）' },
+  { id: 'dsh-relay', shortLabel: '中继 18326', port: 18326, endpoint: 'http://127.0.0.1:18326/v1', scope: 'DSH 渠道网关局域网中继' },
+  { id: 'standalone', shortLabel: '独立版 18900', port: 18900, endpoint: 'http://127.0.0.1:18900/v1', scope: 'OFM 独立桌面端全套免费与账号模型' },
+];
+
+const CHANNEL_BY_ID = Object.fromEntries(OFM_CHANNEL_META.map((c) => [c.id, c])) as Record<ChannelId, ChannelMeta>;
 const PREFS_KEY = 'axis.ofm.prefs.v1';
-const DSH_ENDPOINT = 'http://127.0.0.1:18899/v1';
-const STANDALONE_ENDPOINT = 'http://127.0.0.1:18900/v1';
 const DEFAULT_DSH_CONSOLE = 'http://127.0.0.1:3080';
+const OFM_RELEASES_URL = 'https://github.com/Ebony-Vinyl/dsh-our-free-model/releases/latest';
 const MAX_ACTIVE_PROFILES = 32;
 const INITIAL_VISIBLE_MODELS = 60;
 
 const DEFAULT_PREFS: OfmPrefs = {
-  sourceMode: 'dsh',
+  sourceMode: 'dsh-free',
   customEndpoint: 'http://127.0.0.1:18899/v1',
   protocol: 'openai-compatible',
   dshConsoleUrl: DEFAULT_DSH_CONSOLE,
+  portCredentialRefs: {},
 };
+
+function sanitizeSourceMode(raw: unknown): SourceMode {
+  if (raw === 'dsh') return 'dsh-free';
+  if (raw === 'dsh-free' || raw === 'dsh-channels' || raw === 'dsh-relay' || raw === 'standalone' || raw === 'custom') {
+    return raw;
+  }
+  return 'dsh-free';
+}
 
 function loadPrefs(): OfmPrefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
     if (!raw) return DEFAULT_PREFS;
     const parsed = JSON.parse(raw) as Partial<OfmPrefs>;
-    const sourceMode: SourceMode = parsed.sourceMode === 'standalone' || parsed.sourceMode === 'custom'
-      ? parsed.sourceMode
-      : 'dsh';
+    const sourceMode = sanitizeSourceMode(parsed.sourceMode);
     const protocol: OfmProtocol = parsed.protocol === 'anthropic-compatible'
       ? 'anthropic-compatible'
       : 'openai-compatible';
@@ -85,7 +127,15 @@ function loadPrefs(): OfmPrefs {
     const dshConsoleUrl = typeof parsed.dshConsoleUrl === 'string' && parsed.dshConsoleUrl.trim()
       ? parsed.dshConsoleUrl.trim()
       : DEFAULT_DSH_CONSOLE;
-    return { sourceMode, customEndpoint, protocol, dshConsoleUrl };
+    const portCredentialRefs: Record<string, string> = {};
+    if (parsed.portCredentialRefs && typeof parsed.portCredentialRefs === 'object') {
+      for (const [k, v] of Object.entries(parsed.portCredentialRefs)) {
+        if (/^[0-9]{1,5}$/.test(k) && typeof v === 'string' && /^key_[A-Za-z0-9_]{4,80}$/.test(v)) {
+          portCredentialRefs[k] = v;
+        }
+      }
+    }
+    return { sourceMode, customEndpoint, protocol, dshConsoleUrl, portCredentialRefs };
   } catch {
     return DEFAULT_PREFS;
   }
@@ -93,7 +143,7 @@ function loadPrefs(): OfmPrefs {
 
 function savePrefs(prefs: OfmPrefs): void {
   try {
-    // 仅持久化非敏感本地端点与协议选择，绝不保存 API 密钥
+    // 仅持久化非敏感本地端点、协议与凭据引用 ID，绝不保存明文 API 密钥
     localStorage.setItem(PREFS_KEY, JSON.stringify(prefs));
   } catch {
     // localStorage 不可用时静默跳过
@@ -102,6 +152,15 @@ function savePrefs(prefs: OfmPrefs): void {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function endpointPortKey(url: string): string {
+  try {
+    const parsed = new URL(url.trim());
+    return parsed.port || (parsed.protocol === 'https:' ? '443' : '80');
+  } catch {
+    return '';
+  }
 }
 
 function endpointMatchesGateway(profileEndpoint: string, gatewayBase: string): boolean {
@@ -140,6 +199,14 @@ export function OfmGatewaySection({
   const [showKey, setShowKey] = useState(false);
   const [keyEditorOpen, setKeyEditorOpen] = useState(false);
 
+  const [channels, setChannels] = useState<Record<ChannelId, ScannedChannel | undefined>>({
+    'dsh-free': undefined,
+    'dsh-channels': undefined,
+    'dsh-relay': undefined,
+    standalone: undefined,
+  });
+  const [scanning, setScanning] = useState(false);
+  const [autoSelectNote, setAutoSelectNote] = useState('');
   const [probe, setProbe] = useState<LocalProbeResult | 'loading' | null>(null);
   const [models, setModels] = useState<string[]>([]);
   const [metadataMap, setMetadataMap] = useState<Record<string, ModelMetadata>>({});
@@ -147,8 +214,13 @@ export function OfmGatewaySection({
   const [fetchState, setFetchState] = useState<'idle' | 'loading' | 'done' | 'error'>('idle');
   const [fetchError, setFetchError] = useState('');
 
+  const [standaloneInstalled, setStandaloneInstalled] = useState(false);
+  const [launchingStandalone, setLaunchingStandalone] = useState(false);
+
   const [activeTab, setActiveTab] = useState<OfmTab>('pool');
+  const [groupMode, setGroupMode] = useState<PoolGroupMode>('channel');
   const [laneFilter, setLaneFilter] = useState<string>('ALL');
+  const [expandedChannels, setExpandedChannels] = useState<Record<string, boolean>>({});
   const [searchQuery, setSearchQuery] = useState('');
   const [showAllModels, setShowAllModels] = useState(false);
 
@@ -168,20 +240,22 @@ export function OfmGatewaySection({
   const [copiedCmd, setCopiedCmd] = useState(false);
 
   const epochRef = useRef(0);
+  const initialScanDone = useRef(false);
+  const skipNextModeEffect = useRef(false);
 
-  const activeEndpoint = prefs.sourceMode === 'dsh'
-    ? DSH_ENDPOINT
-    : prefs.sourceMode === 'standalone'
-      ? STANDALONE_ENDPOINT
-      : prefs.customEndpoint.trim();
+  const activeEndpoint = prefs.sourceMode === 'custom'
+    ? prefs.customEndpoint.trim()
+    : CHANNEL_BY_ID[prefs.sourceMode].endpoint;
 
-  const updatePrefs = (patch: Partial<OfmPrefs>) => {
+  const activePort = endpointPortKey(activeEndpoint);
+
+  const updatePrefs = useCallback((patch: Partial<OfmPrefs>) => {
     setPrefs((prev) => {
       const next = { ...prev, ...patch };
       savePrefs(next);
       return next;
     });
-  };
+  }, []);
 
   const visibleProfiles = useMemo(() => {
     const byId = new Map<string, Profile>();
@@ -194,7 +268,6 @@ export function OfmGatewaySection({
     return [...byId.values()];
   }, [profiles, addedProfiles, removedIds]);
 
-  // 归属当前 OFM 网关端点的已接入连接（按 modelId 建索引）
   const ofmProfiles = useMemo(
     () => visibleProfiles.filter((p) => endpointMatchesGateway(p.endpoint, activeEndpoint) || isOfmGatewayEndpoint(p.endpoint)),
     [visibleProfiles, activeEndpoint],
@@ -213,37 +286,58 @@ export function OfmGatewaySection({
     return map;
   }, [currentEndpointProfiles]);
 
-  // 自动识别已有 OFM 连接保存过的凭据引用，避免每次切页重新粘贴密钥
-  const savedOfmCredentialRef = useMemo(() => {
-    const fromCurrent = currentEndpointProfiles.find(
-      (p) => p.credentialConfigured && (p.credentialRef ?? p.credentialEnv) && (p.credentialRef ?? p.credentialEnv) !== 'local_no_auth',
+  // 按端口精确解析已加密保存的凭据引用（优先当前端口已接入连接，其次端口映射缓存）
+  const resolveSavedRefForEndpoint = useCallback((endpoint: string): string | undefined => {
+    const port = endpointPortKey(endpoint);
+    const matchingProfile = visibleProfiles.find(
+      (p) => endpointMatchesGateway(p.endpoint, endpoint)
+        && p.credentialConfigured
+        && (p.credentialRef ?? p.credentialEnv)
+        && (p.credentialRef ?? p.credentialEnv) !== 'local_no_auth',
     );
-    if (fromCurrent) return fromCurrent.credentialRef ?? fromCurrent.credentialEnv;
-    const fromAnyOfm = ofmProfiles.find(
-      (p) => p.credentialConfigured && (p.credentialRef ?? p.credentialEnv) && (p.credentialRef ?? p.credentialEnv) !== 'local_no_auth',
-    );
-    if (fromAnyOfm) return fromAnyOfm.credentialRef ?? fromAnyOfm.credentialEnv;
-    return undefined;
-  }, [currentEndpointProfiles, ofmProfiles]);
+    const candidate = matchingProfile
+      ? (matchingProfile.credentialRef ?? matchingProfile.credentialEnv)
+      : (port ? prefs.portCredentialRefs[port] : undefined);
+    if (!candidate) return undefined;
+    if (catalog?.credentialRefs.length) {
+      const refEntry = catalog.credentialRefs.find((r) => r.id === candidate);
+      if (refEntry && !refEntry.configured) return undefined;
+    }
+    return candidate;
+  }, [catalog?.credentialRefs, prefs.portCredentialRefs, visibleProfiles]);
 
-  const savedRefConfigured = useMemo(() => {
-    if (!savedOfmCredentialRef) return false;
-    const refEntry = catalog?.credentialRefs.find((r) => r.id === savedOfmCredentialRef);
-    return refEntry ? refEntry.configured : true;
-  }, [savedOfmCredentialRef, catalog?.credentialRefs]);
+  const savedPortRef = useMemo(
+    () => resolveSavedRefForEndpoint(activeEndpoint),
+    [activeEndpoint, resolveSavedRefForEndpoint],
+  );
 
   const activeProfileId = activeOverrideId ?? settings?.defaultProfileId;
   const totalSlotsUsed = visibleProfiles.length;
   const remainingSlots = Math.max(0, MAX_ACTIVE_PROFILES - totalSlotsUsed);
   const quotaRatio = Math.min(100, Math.round((totalSlotsUsed / MAX_ACTIVE_PROFILES) * 100));
 
-  const fetchDirectory = useCallback(async (endpoint: string, epoch: number, keyOverride?: string, refOverride?: string) => {
+  // 检测 Electron 下本机是否已安装 OFM 独立版客户端
+  useEffect(() => {
+    const desktop = getAxisDesktop();
+    if (!desktop?.detectOfmStandalone) return;
+    let active = true;
+    void desktop.detectOfmStandalone().then((info) => {
+      if (active) setStandaloneInstalled(info.installed);
+    }).catch(() => undefined);
+    return () => { active = false; };
+  }, []);
+
+  const fetchDirectory = useCallback(async (
+    endpoint: string,
+    epoch: number,
+    options?: { apiKey?: string; credentialRef?: string; persistKeyOnSuccess?: boolean },
+  ) => {
     if (!endpoint || !isLoopbackEndpoint(endpoint)) return;
     setFetchState('loading');
     setFetchError('');
+    const trimmedKey = (options?.apiKey ?? apiKey).trim();
+    const chosenRef = trimmedKey ? undefined : (options?.credentialRef ?? resolveSavedRefForEndpoint(endpoint));
     try {
-      const trimmedKey = (keyOverride ?? apiKey).trim();
-      const chosenRef = trimmedKey ? undefined : (refOverride ?? (savedRefConfigured ? savedOfmCredentialRef : undefined));
       const res = await request<DiscoverResponse>('provider.listModels', {
         endpoint,
         protocol: prefs.protocol,
@@ -262,62 +356,221 @@ export function OfmGatewaySection({
       setExcludedCount(res.excludedCount ?? 0);
       setFetchState('done');
       setShowAllModels(false);
+
+      // 密钥拉取成功后自动加密存入 Windows 凭据库，下次打开即自动免密拉取
+      if (trimmedKey && options?.persistKeyOnSuccess !== false) {
+        const port = endpointPortKey(endpoint);
+        const existingRef = port ? prefs.portCredentialRefs[port] : undefined;
+        try {
+          const saved = await request<SavedCredentialResult>('provider.saveCredential', {
+            apiKey: trimmedKey,
+            ...(existingRef ? { credentialRef: existingRef } : {}),
+            label: `OFM Gateway ${port || 'local'}`,
+            host: `127.0.0.1:${port || '18899'}`,
+          });
+          if (saved?.credentialRef && port) {
+            setPrefs((prev) => {
+              const next = {
+                ...prev,
+                portCredentialRefs: { ...prev.portCredentialRefs, [port]: saved.credentialRef! },
+              };
+              savePrefs(next);
+              return next;
+            });
+            setApiKey('');
+            setKeyEditorOpen(false);
+            toast.push('success', `已获取 ${list.length} 个模型，密钥已加密保存至本机凭据库`);
+          }
+        } catch {
+          // 凭据库不可用时保留本次内存会话密钥，不影响目录展示
+        }
+      }
     } catch (error) {
       if (epoch !== epochRef.current) return;
       setFetchState('error');
-      setFetchError(diagnosticFromError(error) ?? errorMessage(error));
+      const msg = diagnosticFromError(error) ?? errorMessage(error);
+      setFetchError(msg);
+      if (msg.includes('401') || msg.includes('凭据')) {
+        setKeyEditorOpen(true);
+      }
     }
-  }, [apiKey, prefs.protocol, request, savedOfmCredentialRef, savedRefConfigured]);
+  }, [apiKey, prefs.portCredentialRefs, prefs.protocol, request, resolveSavedRefForEndpoint, toast]);
 
-  const probeAndRefresh = useCallback(async (autoFetch = true) => {
-    const target = activeEndpoint;
-    const epoch = ++epochRef.current;
-    if (!target || !isLoopbackEndpoint(target)) {
+  const probeEndpoint = useCallback(async (
+    endpoint: string,
+    epoch: number,
+    options?: { autoFetch?: boolean; knownProbe?: LocalProbeResult },
+  ) => {
+    if (!endpoint || !isLoopbackEndpoint(endpoint)) {
       setProbe(null);
       setFetchState('error');
       setFetchError('仅支持本机回环 HTTP 网关地址（例如 http://127.0.0.1:18899/v1）。');
       return;
     }
-    setProbe('loading');
+    let result = options?.knownProbe;
+    if (!result) {
+      setProbe('loading');
+      try {
+        result = await request<LocalProbeResult>('provider.probeLocal', { endpoint });
+      } catch (error) {
+        if (epoch !== epochRef.current) return;
+        setProbe(null);
+        setFetchState('error');
+        setFetchError(diagnosticFromError(error) ?? errorMessage(error));
+        return;
+      }
+    }
+    if (epoch !== epochRef.current) return;
+    setProbe(result);
     setFetchError('');
-    try {
-      const result = await request<LocalProbeResult>('provider.probeLocal', { endpoint: target });
-      if (epoch !== epochRef.current) return;
-      setProbe(result);
-      if (autoFetch && result.reachable) {
-        // READY 时自动拉取目录；AUTH_REQUIRED 时若有输入密钥或已存凭据也尝试拉取
-        if (result.status === 'READY' || apiKey.trim() || savedRefConfigured) {
-          await fetchDirectory(target, epoch);
-        } else {
-          setKeyEditorOpen(true);
-        }
-      } else if (!result.reachable) {
+    if (options?.autoFetch !== false && result.reachable) {
+      const savedRef = resolveSavedRefForEndpoint(endpoint);
+      if (result.status === 'READY' || apiKey.trim() || savedRef) {
+        await fetchDirectory(endpoint, epoch, {
+          credentialRef: savedRef,
+          persistKeyOnSuccess: Boolean(apiKey.trim()),
+        });
+      } else {
         setModels([]);
         setMetadataMap({});
         setFetchState('idle');
+        setKeyEditorOpen(true);
       }
-    } catch (error) {
-      if (epoch !== epochRef.current) return;
-      setProbe(null);
-      setFetchState('error');
-      setFetchError(diagnosticFromError(error) ?? errorMessage(error));
+    } else if (!result.reachable) {
+      setModels([]);
+      setMetadataMap({});
+      setFetchState('idle');
     }
-  }, [activeEndpoint, apiKey, fetchDirectory, request, savedRefConfigured]);
+  }, [apiKey, fetchDirectory, request, resolveSavedRefForEndpoint]);
 
+  const scanAndConnect = useCallback(async (allowAutoSwitch: boolean) => {
+    if (skipNextModeEffect.current) {
+      skipNextModeEffect.current = false;
+      return;
+    }
+    const epoch = ++epochRef.current;
+    setScanning(true);
+    setProbe('loading');
+    setFetchError('');
+    setAutoSelectNote('');
+    try {
+      const scan = await request<ScanOfmResponse>('provider.scanOfm', {});
+      if (epoch !== epochRef.current) return;
+      const nextChannels: Record<ChannelId, ScannedChannel | undefined> = {
+        'dsh-free': undefined,
+        'dsh-channels': undefined,
+        'dsh-relay': undefined,
+        standalone: undefined,
+      };
+      for (const ch of scan?.channels ?? []) {
+        if (ch.id in nextChannels) nextChannels[ch.id] = ch;
+      }
+      setChannels(nextChannels);
+
+      let targetMode = prefs.sourceMode;
+      const currentScanned = targetMode !== 'custom' ? nextChannels[targetMode] : undefined;
+      if (allowAutoSwitch && targetMode !== 'custom' && !currentScanned?.reachable && scan?.recommendedId) {
+        targetMode = scan.recommendedId;
+        skipNextModeEffect.current = true;
+        updatePrefs({ sourceMode: targetMode });
+        const meta = CHANNEL_BY_ID[targetMode];
+        setAutoSelectNote(
+          targetMode === 'dsh-channels' || targetMode === 'dsh-relay'
+            ? `已自动切换到在线通道「${meta.shortLabel}」；如需免费模型车道请在 DSH「免费模型 -> 本地转发」开启 18899。`
+            : `已自动检测到在线通道「${meta.shortLabel}」。`,
+        );
+      }
+
+      const targetEndpoint = targetMode === 'custom'
+        ? prefs.customEndpoint.trim()
+        : CHANNEL_BY_ID[targetMode].endpoint;
+      const known = targetMode !== 'custom' ? nextChannels[targetMode] : undefined;
+      await probeEndpoint(targetEndpoint, epoch, { autoFetch: true, knownProbe: known });
+    } catch {
+      if (epoch !== epochRef.current) return;
+      // 回退单端点探测（兼容未实现 scanOfm 的测试环境）
+      await probeEndpoint(activeEndpoint, epoch, { autoFetch: true });
+    } finally {
+      if (epoch === epochRef.current) setScanning(false);
+    }
+  }, [activeEndpoint, prefs.customEndpoint, prefs.sourceMode, probeEndpoint, request, updatePrefs]);
+
+  // 首次进入自动扫描 4 端口并选中在线通道
   useEffect(() => {
-    void probeAndRefresh(true);
-    // 切换端点模式或协议时自动重新探测
+    if (!initialScanDone.current) {
+      initialScanDone.current = true;
+      void scanAndConnect(true);
+      return;
+    }
+    if (skipNextModeEffect.current) {
+      skipNextModeEffect.current = false;
+      return;
+    }
+    const epoch = ++epochRef.current;
+    const known = prefs.sourceMode !== 'custom' ? channels[prefs.sourceMode] : undefined;
+    void probeEndpoint(activeEndpoint, epoch, { autoFetch: true, knownProbe: known });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [prefs.sourceMode, prefs.protocol]);
 
+  const handleLaunchStandalone = async () => {
+    const desktop = getAxisDesktop();
+    if (!desktop?.launchOfmStandalone || launchingStandalone) return;
+    setLaunchingStandalone(true);
+    try {
+      const res = await desktop.launchOfmStandalone();
+      if (!res.launched) {
+        toast.push('error', res.error ?? '无法启动 OFM 独立版');
+        return;
+      }
+      toast.push('success', '正在启动 OFM 独立版，稍后自动扫描 18900 端口…');
+      updatePrefs({ sourceMode: 'standalone' });
+      window.setTimeout(() => {
+        void scanAndConnect(false);
+      }, 2600);
+    } finally {
+      setLaunchingStandalone(false);
+    }
+  };
+
   const annotated = useMemo(
-    () => models.map((id) => ({ id, vendor: inferModelVendor(id) ?? '其他', combo: isOfmComboModel(id) })),
-    [models],
+    () => models.map((id) => {
+      const meta = metadataMap[id];
+      const channel = resolveOfmChannel(id, meta?.ownedBy);
+      return {
+        id,
+        meta,
+        channel,
+        vendor: inferModelVendor(id) ?? '其他',
+        combo: isOfmComboModel(id),
+      };
+    }),
+    [metadataMap, models],
   );
 
   const comboCount = useMemo(() => annotated.filter((m) => m.combo).length, [annotated]);
+  const hasAccountChannels = useMemo(
+    () => annotated.some((m) => m.channel.accountManaged),
+    [annotated],
+  );
+
+  const channelSummaryList = useMemo(() => {
+    const map = new Map<string, { descriptor: ReturnType<typeof resolveOfmChannel>; count: number }>();
+    for (const item of annotated) {
+      const cur = map.get(item.channel.key);
+      if (cur) cur.count += 1;
+      else map.set(item.channel.key, { descriptor: item.channel, count: 1 });
+    }
+    return [...map.values()].sort((a, b) => {
+      if (a.descriptor.key === 'combo') return -1;
+      if (b.descriptor.key === 'combo') return 1;
+      return b.count - a.count || a.descriptor.label.localeCompare(b.descriptor.label);
+    });
+  }, [annotated]);
 
   const laneChips = useMemo(() => {
+    if (groupMode === 'channel') {
+      return channelSummaryList.map((entry) => [entry.descriptor.key, entry.descriptor.label, entry.count] as const);
+    }
     const counts = new Map<string, number>();
     for (const item of annotated) {
       counts.set(item.vendor, (counts.get(item.vendor) ?? 0) + 1);
@@ -328,23 +581,54 @@ export function OfmGatewaySection({
         if (b[0] === '路由链') return 1;
         return b[1] - a[1] || a[0].localeCompare(b[0]);
       })
-      .slice(0, 12);
-  }, [annotated]);
+      .slice(0, 12)
+      .map(([vendor, count]) => [vendor, vendor, count] as const);
+  }, [annotated, channelSummaryList, groupMode]);
 
-  const activeLane = laneFilter !== 'ALL' && laneChips.some(([v]) => v === laneFilter) ? laneFilter : 'ALL';
+  const activeLane = laneFilter !== 'ALL' && laneChips.some(([key]) => key === laneFilter) ? laneFilter : 'ALL';
 
   const filteredPool = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return annotated.filter((item) => {
-      if (activeLane !== 'ALL' && item.vendor !== activeLane) return false;
+      if (activeLane !== 'ALL') {
+        if (groupMode === 'channel' && item.channel.key !== activeLane) return false;
+        if (groupMode === 'vendor' && item.vendor !== activeLane) return false;
+      }
       if (!q) return true;
-      return item.id.toLowerCase().includes(q) || item.vendor.toLowerCase().includes(q);
+      return item.id.toLowerCase().includes(q)
+        || item.vendor.toLowerCase().includes(q)
+        || item.channel.label.toLowerCase().includes(q)
+        || item.channel.key.toLowerCase().includes(q)
+        || (item.meta?.displayName?.toLowerCase().includes(q) ?? false);
     });
-  }, [annotated, activeLane, searchQuery]);
+  }, [annotated, activeLane, groupMode, searchQuery]);
+
+  const groupedByChannel = useMemo(() => {
+    const groups = new Map<string, { descriptor: ReturnType<typeof resolveOfmChannel>; items: typeof filteredPool }>();
+    for (const item of filteredPool) {
+      const existing = groups.get(item.channel.key);
+      if (existing) existing.items.push(item);
+      else groups.set(item.channel.key, { descriptor: item.channel, items: [item] });
+    }
+    return [...groups.values()].sort((a, b) => {
+      if (a.descriptor.key === 'combo') return -1;
+      if (b.descriptor.key === 'combo') return 1;
+      return b.items.length - a.items.length || a.descriptor.label.localeCompare(b.descriptor.label);
+    });
+  }, [filteredPool]);
 
   const visiblePool = showAllModels ? filteredPool : filteredPool.slice(0, INITIAL_VISIBLE_MODELS);
 
-  // 非 combo 单一模型候选（用于 Skill 演化归因安全）
+  const isChannelExpanded = (channelKey: string, index: number, hasConnectedInChannel: boolean): boolean => {
+    if (activeLane !== 'ALL' || searchQuery.trim().length > 0 || groupedByChannel.length <= 2) return true;
+    if (Object.hasOwn(expandedChannels, channelKey)) return expandedChannels[channelKey];
+    return index < 2 || hasConnectedInChannel;
+  };
+
+  const toggleChannelCard = (channelKey: string, currentlyOpen: boolean) => {
+    setExpandedChannels((prev) => ({ ...prev, [channelKey]: !currentlyOpen }));
+  };
+
   const singleModelsForEvolve = useMemo(() => {
     const set = new Set<string>();
     for (const p of currentEndpointProfiles) {
@@ -373,7 +657,7 @@ export function OfmGatewaySection({
     try {
       const meta = metadataMap[modelId];
       const trimmedKey = apiKey.trim();
-      const reuseRef = !trimmedKey && savedRefConfigured ? savedOfmCredentialRef : undefined;
+      const reuseRef = !trimmedKey ? savedPortRef : undefined;
       const created = await request<Profile>('profile.save', {
         name: formatOfmProfileName(modelId),
         endpoint: activeEndpoint,
@@ -495,7 +779,10 @@ export function OfmGatewaySection({
     }
   };
 
-  const statusTone = probe === 'loading'
+  const onlineChannels = OFM_CHANNEL_META.filter((c) => channels[c.id]?.reachable);
+  const standaloneOffline = !channels.standalone?.reachable;
+
+  const statusTone = probe === 'loading' || scanning
     ? ''
     : probe?.status === 'READY'
       ? 'ready'
@@ -505,12 +792,12 @@ export function OfmGatewaySection({
           ? 'offline'
           : '';
 
-  const statusText = probe === 'loading'
-    ? '正在检测本地网关…'
+  const statusText = probe === 'loading' || scanning
+    ? '正在扫描本机 OFM 通道…'
     : probe?.status === 'READY'
       ? `监听就绪 ${probe.port}`
       : probe?.status === 'AUTH_REQUIRED'
-        ? `需要密钥 ${probe.port}`
+        ? (savedPortRef ? `在线已存密钥 ${probe.port}` : `在线需填密钥 ${probe.port}`)
         : probe?.status === 'OFFLINE'
           ? `未监听 ${probe.port}`
           : '等待检测';
@@ -521,20 +808,31 @@ export function OfmGatewaySection({
         <SectionHeader
           icon={Radio}
           title="OFM 本地网关"
-          description="对接本机 DSH 的 Our Free Model 转发服务或 OFM 独立服务：浏览 170+ 模型车道、一键接入测速，并联动 axis-skills 零费用演化。不读取也不修改 ~/.dsh/ 配置与凭据。"
+          description="自动扫描本机 DSH（免费车道 18899 / 渠道网关 8326 / 中继 18326）与 OFM 独立版（18900）。密钥加密保存于本机凭据库，下次打开自动拉取模型。"
         />
         <div className="ofm-head-actions">
           <button
             type="button"
             className="button"
-            disabled={probe === 'loading' || fetchState === 'loading'}
-            onClick={() => void probeAndRefresh(true)}
+            disabled={scanning || probe === 'loading' || fetchState === 'loading'}
+            onClick={() => void scanAndConnect(true)}
           >
-            {probe === 'loading' || fetchState === 'loading'
+            {scanning || probe === 'loading' || fetchState === 'loading'
               ? <LoaderCircle size={14} className="spin" aria-hidden />
               : <RefreshCw size={14} aria-hidden />}
-            检测并刷新
+            扫描并刷新
           </button>
+          {standaloneInstalled && standaloneOffline && (
+            <button
+              type="button"
+              className="button"
+              disabled={launchingStandalone}
+              onClick={() => void handleLaunchStandalone()}
+            >
+              {launchingStandalone ? <LoaderCircle size={14} className="spin" aria-hidden /> : <Play size={14} aria-hidden />}
+              启动 OFM 独立版
+            </button>
+          )}
           <button
             type="button"
             className="button"
@@ -555,43 +853,60 @@ export function OfmGatewaySection({
             {statusText}
             {probe && probe !== 'loading' && probe.latencyMs ? ` (${probe.latencyMs}ms)` : ''}
           </span>
-
-          <div className="ofm-source-switch" role="group" aria-label="网关来源切换">
-            <button
-              type="button"
-              className="ofm-source-btn"
-              aria-pressed={prefs.sourceMode === 'dsh'}
-              onClick={() => updatePrefs({ sourceMode: 'dsh' })}
-            >
-              DSH 转发 (18899)
-            </button>
-            <button
-              type="button"
-              className="ofm-source-btn"
-              aria-pressed={prefs.sourceMode === 'standalone'}
-              onClick={() => updatePrefs({ sourceMode: 'standalone' })}
-            >
-              独立版 (18900)
-            </button>
-            <button
-              type="button"
-              className="ofm-source-btn"
-              aria-pressed={prefs.sourceMode === 'custom'}
-              onClick={() => updatePrefs({ sourceMode: 'custom' })}
-            >
-              自定义端口
-            </button>
-          </div>
+          <span className="api-models-hint">
+            {onlineChannels.length > 0
+              ? `本机检测到 ${onlineChannels.length} 个在线通道`
+              : '未检测到在线通道，点击下方按需切换或开启转发'}
+          </span>
         </div>
+
+        {/* 4 个固定 OFM 通道实时状态切换 + 自定义端口 */}
+        <div className="ofm-source-switch" role="group" aria-label="网关来源切换">
+          {OFM_CHANNEL_META.map((ch) => {
+            const state = channels[ch.id];
+            const dotClass = state?.status === 'READY'
+              ? 'ready'
+              : state?.status === 'AUTH_REQUIRED'
+                ? 'auth'
+                : 'offline';
+            return (
+              <button
+                key={ch.id}
+                type="button"
+                className="ofm-source-btn"
+                title={`${ch.endpoint}（${ch.scope}）`}
+                aria-pressed={prefs.sourceMode === ch.id}
+                onClick={() => { setAutoSelectNote(''); updatePrefs({ sourceMode: ch.id }); }}
+              >
+                <span className={`ofm-channel-dot ${dotClass}`} aria-hidden />
+                {ch.shortLabel}
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className="ofm-source-btn"
+            aria-pressed={prefs.sourceMode === 'custom'}
+            onClick={() => { setAutoSelectNote(''); updatePrefs({ sourceMode: 'custom' }); }}
+          >
+            自定义端口
+          </button>
+        </div>
+
+        {autoSelectNote && (
+          <div className="ofm-scan-banner" role="status">
+            <span>{autoSelectNote}</span>
+          </div>
+        )}
 
         {/* 4 项核心指标条 */}
         <div className="ofm-metrics-grid" aria-label="网关指标概览">
           <div className="ofm-metric-tile">
-            <span className="ofm-metric-label">本地端点</span>
+            <span className="ofm-metric-label">当前通道</span>
             <span className="ofm-metric-value">
               {probe && probe !== 'loading' && probe.reachable
                 ? `${probe.latencyMs ?? 1} ms`
-                : probe === 'loading' ? '检测中' : '离线'}
+                : probe === 'loading' || scanning ? '检测中' : '离线'}
             </span>
             <span className="ofm-metric-sub" title={activeEndpoint}>{activeEndpoint}</span>
           </div>
@@ -604,7 +919,11 @@ export function OfmGatewaySection({
             <span className="ofm-metric-label">已发现模型</span>
             <span className="ofm-metric-value">{models.length}</span>
             <span className="ofm-metric-sub">
-              {comboCount > 0 ? `含 ${comboCount} 条 combo 路由链` : excludedCount > 0 ? `已跳过 ${excludedCount} 项异常条目` : '点击浏览全部车道'}
+              {channelSummaryList.length > 0
+                ? (comboCount > 0
+                  ? `分属 ${channelSummaryList.length} 个渠道，含 ${comboCount} 条路由链`
+                  : `分属 ${channelSummaryList.length} 个渠道${excludedCount > 0 ? `，已跳过 ${excludedCount} 项` : ''}`)
+                : '点击浏览全部渠道与模型'}
             </span>
           </button>
 
@@ -632,37 +951,42 @@ export function OfmGatewaySection({
           </div>
         </div>
 
-        {/* 密钥与协议精简条 */}
-        {savedRefConfigured && !keyEditorOpen && !apiKey.trim() && prefs.sourceMode !== 'custom' ? (
+        {/* 密钥与协议区（两行规整网格，避免自定义端口挤压截断） */}
+        {savedPortRef && !keyEditorOpen && !apiKey.trim() && prefs.sourceMode !== 'custom' ? (
           <div className="ofm-key-bar">
             <span className="ofm-key-bar-text">
               <KeyRound size={14} aria-hidden />
-              已自动复用本机凭据库中的 OFM 转发密钥（协议：{prefs.protocol === 'anthropic-compatible' ? 'Anthropic 兼容' : 'OpenAI 兼容'}）
+              已自动复用端口 {activePort} 的加密凭据（协议：{prefs.protocol === 'anthropic-compatible' ? 'Anthropic 兼容' : 'OpenAI 兼容'}）
             </span>
             <button type="button" className="text-button" onClick={() => setKeyEditorOpen(true)}>
               更换密钥或协议
             </button>
           </div>
         ) : (
-          <div className={`ofm-config-grid${prefs.sourceMode === 'custom' ? ' with-custom' : ''}`}>
+          <div className="ofm-config-grid">
             {prefs.sourceMode === 'custom' && (
-              <Field label="本机回环地址">
-                <TextInput
-                  aria-label="OFM 自定义地址"
-                  value={prefs.customEndpoint}
-                  placeholder="http://127.0.0.1:18899/v1"
-                  onChange={(e) => updatePrefs({ customEndpoint: e.target.value })}
-                />
-              </Field>
+              <div className="ofm-config-span2">
+                <Field label="本机回环地址" hint="填写 OFM 转发地址，例如 http://127.0.0.1:8326/v1 或 http://127.0.0.1:18899/v1。">
+                  <TextInput
+                    aria-label="OFM 自定义地址"
+                    value={prefs.customEndpoint}
+                    placeholder="http://127.0.0.1:18899/v1"
+                    onChange={(e) => updatePrefs({ customEndpoint: e.target.value })}
+                  />
+                </Field>
+              </div>
             )}
-            <Field label="OFM 转发密钥（仅存 Windows 凭据库，未开认证可留空）">
+            <Field
+              label="网关密钥"
+              hint="拉取成功后自动加密存入 Windows 凭据库，下次打开免填；免密端点可留空。"
+            >
               <span className="api-key-wrap">
                 <TextInput
                   type={showKey ? 'text' : 'password'}
                   aria-label="OFM 转发密钥"
                   value={apiKey}
                   autoComplete="off"
-                  placeholder={savedRefConfigured ? '留空沿用已存密钥，输入新值可覆盖' : '粘贴 DSH 本地转发密钥（可选）'}
+                  placeholder={savedPortRef ? '留空沿用已存密钥，输入新值可覆盖' : `粘贴端口 ${activePort || 'OFM'} 对应的 API Key`}
                   onChange={(e) => setApiKey(e.target.value)}
                 />
                 <button
@@ -675,24 +999,33 @@ export function OfmGatewaySection({
                 </button>
               </span>
             </Field>
-            <Field label="转发协议">
-              <Select
-                aria-label="OFM 转发协议"
-                value={prefs.protocol}
-                onChange={(e) => updatePrefs({ protocol: e.target.value as OfmProtocol })}
-              >
-                <option value="openai-compatible">OpenAI 兼容 (/v1)</option>
-                <option value="anthropic-compatible">Anthropic 兼容 (/v1/messages)</option>
-              </Select>
+            <Field label="转发协议" hint="OFM 默认兼容 OpenAI；免费车道 18899 亦支持 Anthropic。">
+              <div className="ofm-protocol-row">
+                <Select
+                  aria-label="OFM 转发协议"
+                  value={prefs.protocol}
+                  onChange={(e) => updatePrefs({ protocol: e.target.value as OfmProtocol })}
+                >
+                  <option value="openai-compatible">OpenAI 兼容 (/v1)</option>
+                  <option value="anthropic-compatible">Anthropic 兼容 (/v1/messages)</option>
+                </Select>
+                <button
+                  type="button"
+                  className="button primary"
+                  disabled={scanning || probe === 'loading' || fetchState === 'loading'}
+                  onClick={() => {
+                    if (skipNextModeEffect.current) {
+      skipNextModeEffect.current = false;
+      return;
+    }
+    const epoch = ++epochRef.current;
+                    void probeEndpoint(activeEndpoint, epoch, { autoFetch: true });
+                  }}
+                >
+                  拉取模型目录
+                </button>
+              </div>
             </Field>
-            <button
-              type="button"
-              className="button primary"
-              disabled={probe === 'loading' || fetchState === 'loading'}
-              onClick={() => void probeAndRefresh(true)}
-            >
-              拉取模型目录
-            </button>
           </div>
         )}
 
@@ -700,15 +1033,36 @@ export function OfmGatewaySection({
           <div className="api-error" role="alert">{fetchError}</div>
         )}
 
-        {/* 离线时的三步开启引导 */}
+        {/* 离线时的精准分类引导（区分 18899 免费车道 / 8326 渠道网关 / 18900 独立版） */}
         {probe && probe !== 'loading' && !probe.reachable && (
           <div className="ofm-offline-guide" role="status">
-            <h3 className="ofm-offline-title">本机 {probe.port} 端口尚未开启本地转发</h3>
+            <h3 className="ofm-offline-title">本机 {probe.port} 端口尚未监听</h3>
             <ol className="ofm-offline-steps">
-              <li>启动 DSH 客户端或运行 <code>dsh web</code>，点击右上角「打开 DSH 管理台」。</li>
-              <li>在 DSH 进入 <strong>设置 → Our Free Model → 本地转发</strong>，开启监听（默认 <code>127.0.0.1:18899</code>；OFM 独立版默认 <code>18900</code>）并复制 API Key。</li>
-              <li>回到此页粘贴转发密钥（如已启用认证）并点击 <strong>检测并刷新</strong>，即可一键勾选接入模型。</li>
+              <li><strong>免费模型车道（18899）</strong>：在 DSH 的 Our Free Model 切到 <strong>「免费模型」页 → 「本地转发（OpenAI 兼容）」</strong> 开启开关并复制密钥。</li>
+              <li><strong>10 账号渠道模型（8326）</strong>：在 Our Free Model 切到 <strong>「网关设置」页 → 「渠道模型网关」</strong> 开启开关并复制密钥。</li>
+              <li><strong>脱离 DSH 常驻（18900）</strong>：安装并启动 OFM 官方独立版桌面端，回到此处点 <strong>扫描并刷新</strong> 即可自动连上。</li>
             </ol>
+            <div className="ofm-head-actions">
+              {onlineChannels.map((ch) => (
+                <button
+                  key={ch.id}
+                  type="button"
+                  className="button"
+                  onClick={() => updatePrefs({ sourceMode: ch.id })}
+                >
+                  切换到已在线的 {ch.shortLabel}
+                </button>
+              ))}
+              {!standaloneInstalled && (
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => openExternalUrl(OFM_RELEASES_URL)}
+                >
+                  获取 OFM 独立版安装包
+                </button>
+              )}
+            </div>
           </div>
         )}
       </div>
@@ -756,20 +1110,39 @@ export function OfmGatewaySection({
               <TextInput
                 type="search"
                 aria-label="搜索 OFM 模型"
-                placeholder={models.length > 0 ? `在 ${models.length} 个模型与路由链中搜索…` : '先检测并拉取模型目录…'}
+                placeholder={models.length > 0 ? `按渠道名、模型 ID 或名称在 ${models.length} 项中搜索…` : '先检测并拉取模型目录…'}
                 value={searchQuery}
                 onChange={(e) => { setSearchQuery(e.target.value); setShowAllModels(false); }}
               />
             </div>
-            <span className="api-models-hint" role="status">
-              {models.length > 0
-                ? `显示 ${visiblePool.length} / ${filteredPool.length} 项，单点即可接入 Axis`
-                : '暂未拉取到模型目录'}
-            </span>
+            <div className="ofm-view-switch" role="group" aria-label="模型分类视图">
+              <button
+                type="button"
+                className="ofm-view-btn"
+                aria-pressed={groupMode === 'channel'}
+                onClick={() => { setGroupMode('channel'); setLaneFilter('ALL'); setShowAllModels(false); }}
+              >
+                按渠道分组
+              </button>
+              <button
+                type="button"
+                className="ofm-view-btn"
+                aria-pressed={groupMode === 'vendor'}
+                onClick={() => { setGroupMode('vendor'); setLaneFilter('ALL'); setShowAllModels(false); }}
+              >
+                按模型厂商
+              </button>
+            </div>
           </div>
 
+          {groupMode === 'channel' && hasAccountChannels && (
+            <p className="ofm-account-note">
+              调用任意渠道卡片下的模型时，OFM 网关会自动调度你在 DSH 中已登录的对应渠道账号池并轮询余额；新增账号、每日领积分与调整账号顺序请前往 DSH 管理台。
+            </p>
+          )}
+
           {laneChips.length > 1 && (
-            <div className="ofm-lanes" role="group" aria-label="按车道与厂商筛选">
+            <div className="ofm-lanes" role="group" aria-label={groupMode === 'channel' ? '按 OFM 渠道筛选' : '按模型厂商筛选'}>
               <button
                 type="button"
                 className="chip muted"
@@ -778,15 +1151,15 @@ export function OfmGatewaySection({
               >
                 全部 {models.length}
               </button>
-              {laneChips.map(([vendor, count]) => (
+              {laneChips.map(([key, label, count]) => (
                 <button
-                  key={vendor}
+                  key={key}
                   type="button"
                   className="chip muted"
-                  aria-pressed={activeLane === vendor}
-                  onClick={() => { setLaneFilter(vendor); setShowAllModels(false); }}
+                  aria-pressed={activeLane === key}
+                  onClick={() => { setLaneFilter(key); setShowAllModels(false); }}
                 >
-                  {vendor} {count}
+                  {label} {count}
                 </button>
               ))}
             </div>
@@ -795,19 +1168,159 @@ export function OfmGatewaySection({
           {models.length === 0 ? (
             <EmptyHint>
               {probe && probe !== 'loading' && probe.status === 'AUTH_REQUIRED'
-                ? '网关已监听但需要认证密钥：请在上方粘贴 OFM 转发密钥后点击「拉取模型目录」。'
-                : '尚未获取到模型目录。开启本地转发后点击「检测并刷新」即可浏览 170+ 模型。'}
+                ? `端口 ${probe.port} 已在线但需要认证密钥：在上方粘贴对应的 API Key 后点击「拉取模型目录」（将自动加密保存，后续免填）。`
+                : '尚未获取到模型目录。开启本地转发后点击「扫描并刷新」即可自动定位并浏览模型。'}
             </EmptyHint>
           ) : filteredPool.length === 0 ? (
             <EmptyHint>当前筛选条件下没有匹配的模型。</EmptyHint>
+          ) : groupMode === 'channel' ? (
+            <div className="ofm-channel-groups" aria-label="按渠道分组的 OFM 模型">
+              {groupedByChannel.map((group, groupIdx) => {
+                const connectedInGroup = group.items.filter((item) => connectedByModel.has(item.id)).length;
+                const open = isChannelExpanded(group.descriptor.key, groupIdx, connectedInGroup > 0);
+                return (
+                  <section
+                    key={group.descriptor.key}
+                    className={`ofm-channel-card${open ? ' expanded' : ''}`}
+                    aria-label={group.descriptor.label}
+                  >
+                    <header className="ofm-channel-head">
+                      <button
+                        type="button"
+                        className="ofm-channel-toggle"
+                        aria-expanded={open}
+                        onClick={() => toggleChannelCard(group.descriptor.key, open)}
+                      >
+                        {open ? <ChevronDown size={15} aria-hidden /> : <ChevronRight size={15} aria-hidden />}
+                        <span className="ofm-channel-title">{group.descriptor.label}</span>
+                        <span className="ofm-channel-sub">{group.descriptor.groupTag}</span>
+                        <span className="chip muted set-inline-chip">{group.items.length} 个模型</span>
+                        {connectedInGroup > 0 && (
+                          <span className="chip set-inline-chip ofm-chip-connected">已接入 {connectedInGroup}</span>
+                        )}
+                      </button>
+                      <div className="ofm-channel-actions">
+                        {group.descriptor.accountManaged && (
+                          <button
+                            type="button"
+                            className="text-button"
+                            onClick={() => openExternalUrl(prefs.dshConsoleUrl)}
+                          >
+                            管理账号与积分
+                          </button>
+                        )}
+                      </div>
+                    </header>
+
+                    {open && (
+                      <div className="ofm-model-list" role="list" aria-label={`${group.descriptor.label} 模型列表`}>
+                        {group.items.map(({ id: modelId, vendor, combo, meta }) => {
+                          const connected = connectedByModel.get(modelId);
+                          const isDefault = !!connected && connected.id === activeProfileId;
+                          const isBusy = !!busyModels[modelId];
+                          const testState = connected ? tests[connected.id] : undefined;
+                          const ctxLabel = formatContextK(meta?.contextWindow);
+                          const hasVision = meta?.inputModalities?.includes('image') ?? false;
+                          const display = meta?.displayName && meta.displayName !== modelId ? meta.displayName : null;
+
+                          return (
+                            <div
+                              key={modelId}
+                              role="listitem"
+                              className={`ofm-model-row${connected ? ' connected' : ''}`}
+                            >
+                              <div className="ofm-model-main">
+                                <div className="ofm-model-id-row">
+                                  {display ? (
+                                    <>
+                                      <span className="ofm-model-display">{display}</span>
+                                      <code className="ofm-model-id subtle" title={modelId}>{modelId}</code>
+                                    </>
+                                  ) : (
+                                    <code className="ofm-model-id" title={modelId}>{modelId}</code>
+                                  )}
+                                  {isDefault && <span className="chip set-inline-chip ofm-chip-default">当前默认</span>}
+                                  {connected && !isDefault && <span className="chip set-inline-chip ofm-chip-connected">已接入</span>}
+                                </div>
+                                <div className="ofm-model-meta">
+                                  <span className={`chip set-inline-chip${combo ? ' ofm-chip-combo' : ' muted'}`}>{vendor}</span>
+                                  {ctxLabel && <span className="chip muted set-inline-chip">{ctxLabel} 上下文</span>}
+                                  {hasVision && <span className="chip muted set-inline-chip">视觉</span>}
+                                  {testState === 'pending' && <span className="chip muted set-inline-chip">测速中…</span>}
+                                  {testState && testState !== 'pending' && (
+                                    <span className={`chip set-inline-chip ${testState.ok ? 'ofm-chip-connected' : 'muted'}`}>
+                                      {testState.ok
+                                        ? `连通 ${testState.latencyMs ?? 0}ms`
+                                        : `失败：${testState.error ?? '未连通'}`}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+
+                              <div className="ofm-model-actions">
+                                {connected ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="button"
+                                      disabled={testState === 'pending' || isBusy}
+                                      onClick={() => void testProfile(connected)}
+                                    >
+                                      {testState === 'pending'
+                                        ? <LoaderCircle size={13} className="spin" aria-hidden />
+                                        : <Zap size={13} aria-hidden />}
+                                      测速
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="button"
+                                      disabled={isDefault || activatingId === connected.id || isBusy}
+                                      onClick={() => void activateProfile(connected)}
+                                    >
+                                      <Star size={13} aria-hidden />
+                                      {isDefault ? '已默认' : '设为默认'}
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="icon-button set-danger"
+                                      aria-label={`移除 ${modelId}`}
+                                      disabled={isBusy}
+                                      onClick={() => void removeProfile(connected)}
+                                    >
+                                      <Trash2 size={14} aria-hidden />
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="button primary"
+                                    disabled={isBusy || remainingSlots <= 0}
+                                    title={remainingSlots <= 0 ? `已达 ${MAX_ACTIVE_PROFILES} 个连接上限` : `一键接入 ${modelId}`}
+                                    onClick={() => void connectModel(modelId)}
+                                  >
+                                    {isBusy ? <LoaderCircle size={13} className="spin" aria-hidden /> : <Plus size={13} aria-hidden />}
+                                    接入
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </section>
+                );
+              })}
+            </div>
           ) : (
             <div className="ofm-model-list" role="list" aria-label="OFM 模型列表">
-              {visiblePool.map(({ id: modelId, vendor, combo }) => {
+              {visiblePool.map(({ id: modelId, vendor, combo, channel, meta }) => {
                 const connected = connectedByModel.get(modelId);
                 const isDefault = !!connected && connected.id === activeProfileId;
                 const isBusy = !!busyModels[modelId];
                 const testState = connected ? tests[connected.id] : undefined;
-                const ctxLabel = formatContextK(metadataMap[modelId]?.contextWindow);
+                const ctxLabel = formatContextK(meta?.contextWindow);
+                const hasVision = meta?.inputModalities?.includes('image') ?? false;
 
                 return (
                   <div
@@ -822,8 +1335,10 @@ export function OfmGatewaySection({
                         {connected && !isDefault && <span className="chip set-inline-chip ofm-chip-connected">已接入</span>}
                       </div>
                       <div className="ofm-model-meta">
+                        <span className="chip muted set-inline-chip">{channel.label}</span>
                         <span className={`chip set-inline-chip${combo ? ' ofm-chip-combo' : ' muted'}`}>{vendor}</span>
                         {ctxLabel && <span className="chip muted set-inline-chip">{ctxLabel} 上下文</span>}
+                        {hasVision && <span className="chip muted set-inline-chip">视觉</span>}
                         {testState === 'pending' && <span className="chip muted set-inline-chip">测速中…</span>}
                         {testState && testState !== 'pending' && (
                           <span className={`chip set-inline-chip ${testState.ok ? 'ofm-chip-connected' : 'muted'}`}>
@@ -930,6 +1445,7 @@ export function OfmGatewaySection({
                 const isBusy = !!busyModels[profile.modelId];
                 const testState = tests[profile.id];
                 const vendor = inferModelVendor(profile.modelId) ?? '其他';
+                const channel = resolveOfmChannel(profile.modelId);
                 const combo = isOfmComboModel(profile.modelId);
                 return (
                   <div key={profile.id} role="listitem" className="ofm-model-row connected">
@@ -939,6 +1455,7 @@ export function OfmGatewaySection({
                         {isDefault && <span className="chip set-inline-chip ofm-chip-default">当前默认</span>}
                       </div>
                       <div className="ofm-model-meta">
+                        <span className="chip muted set-inline-chip">{channel.label}</span>
                         <span className={`chip set-inline-chip${combo ? ' ofm-chip-combo' : ' muted'}`}>{vendor}</span>
                         <span className="chip muted set-inline-chip">{profile.endpoint}</span>
                         {testState === 'pending' && <span className="chip muted set-inline-chip">测速中…</span>}

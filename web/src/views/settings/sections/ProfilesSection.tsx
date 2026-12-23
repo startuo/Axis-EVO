@@ -596,7 +596,7 @@ export function ProfilesSection({ profiles, request, catalog, pythonRuntime = fa
                           : `本机 ${localProbe.port} 端口监听中${localProbe.latencyMs ? `（${localProbe.latencyMs}ms）` : ''}，可直接获取模型列表。`)
                       : localProbe
                         ? (isOfmGatewayEndpoint(form.endpoint)
-                          ? `本机 ${localProbe.port} 端口未监听。请在 DSH 设置 -> Our Free Model -> 本地转发 开启网关并复制密钥（独立版默认 18900）。`
+                          ? `本机 ${localProbe.port} 端口未监听。免费车道（18899）请在 DSH「免费模型 -> 本地转发」开启，渠道网关（8326）在「网关设置」开启，独立版默认 18900。`
                           : `本机 ${localProbe.port} 端口未监听，请先启动对应本地服务。`)
                         : '本机回环地址，可点击右侧检测服务是否已启动。'}
                 </span>

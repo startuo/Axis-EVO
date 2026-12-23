@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { spawn, type ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { delimiter, dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
@@ -877,6 +877,51 @@ function registerIpc(): void {
   ipcMain.handle('axis:shell:open-external', async (_event, url: string) => {
     if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
       await shell.openExternal(url);
+    }
+  });
+
+  const findOfmStandaloneExecutable = (): string | null => {
+    if (process.platform !== 'win32') return null;
+    const roots = [
+      process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Our Free Model') : '',
+      process.env.LOCALAPPDATA ? join(process.env.LOCALAPPDATA, 'Programs', 'Our Free Model') : '',
+      process.env.ProgramFiles ? join(process.env.ProgramFiles, 'Our Free Model') : '',
+    ].filter(Boolean);
+    const names = ['Our Free Model.exe', 'our-free-model.exe'];
+    for (const dir of roots) {
+      for (const exe of names) {
+        const candidate = join(dir, exe);
+        try {
+          if (existsSync(candidate) && statSync(candidate).isFile()) return candidate;
+        } catch {
+          // 忽略不可访问路径
+        }
+      }
+    }
+    return null;
+  };
+
+  ipcMain.handle('axis:ofm:detect', async (event) => {
+    if (!isWorkbenchFrame(event)) return { installed: false, executablePath: null };
+    const executablePath = findOfmStandaloneExecutable();
+    return { installed: executablePath !== null, executablePath };
+  });
+
+  ipcMain.handle('axis:ofm:launch', async (event) => {
+    if (!isWorkbenchFrame(event)) return { launched: false, error: 'Unauthorized frame.' };
+    const executablePath = findOfmStandaloneExecutable();
+    if (!executablePath) return { launched: false, error: '未在标准安装目录检测到 OFM 独立版客户端。' };
+    try {
+      const child = spawn(executablePath, [], {
+        cwd: dirname(executablePath),
+        detached: true,
+        stdio: 'ignore',
+        shell: false,
+      });
+      child.unref();
+      return { launched: true, executablePath };
+    } catch (error) {
+      return { launched: false, error: error instanceof Error ? error.message : String(error) };
     }
   });
 }

@@ -233,6 +233,8 @@ export class HttpAxisClient implements AxisClient {
         return this.post('/api/runtime/credentials/delete', { credentialRef: params.credentialRef });
       case 'provider.probeLocal':
         return this.post(`${PROVIDERS}/probe-local`, { endpoint: params.endpoint });
+      case 'provider.scanOfm':
+        return this.post(`${PROVIDERS}/scan-ofm`, {});
       case 'profile.test':
       case 'provider.listModels': {
         if (method === 'provider.listModels' && !text(params.profileId) && text(params.endpoint)) {

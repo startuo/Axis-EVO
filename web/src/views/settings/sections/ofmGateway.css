@@ -80,35 +80,59 @@
 }
 
 .ofm-source-switch {
-  display: inline-flex;
+  display: flex;
   align-items: center;
-  gap: 4px;
-  padding: 3px;
-  border-radius: var(--radius-btn);
-  background: var(--bg-input);
-  border: 1px solid var(--border-subtle);
+  gap: 6px;
   flex-wrap: wrap;
 }
 
 .ofm-source-btn {
-  padding: 5px 10px;
-  border-radius: var(--radius-sm);
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 10px;
+  border-radius: var(--radius-btn);
   font-size: var(--fs-label);
   color: var(--text-secondary);
-  transition: background var(--dur-fast), color var(--dur-fast);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
   cursor: pointer;
 }
 
 .ofm-source-btn:hover {
   color: var(--text-primary);
+  border-color: var(--border-strong);
   background: var(--bg-hover);
 }
 
 .ofm-source-btn[aria-pressed='true'] {
   background: var(--bg-elevated);
+  border-color: var(--accent-brand);
   color: var(--text-primary);
   font-weight: 600;
   box-shadow: var(--shadow-card);
+}
+
+.ofm-channel-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--text-faint);
+}
+
+.ofm-channel-dot.ready {
+  background: var(--accent-success);
+}
+
+.ofm-channel-dot.auth {
+  background: var(--accent-info);
+}
+
+.ofm-channel-dot.offline {
+  background: var(--text-faint);
+  opacity: 0.65;
 }
 
 /* ---- 4-tile stats strip ---- */
@@ -184,16 +208,46 @@
   background: var(--accent-danger);
 }
 
-/* ---- compact config row ---- */
+/* ---- compact 2-row config grid (prevents input squeeze on custom endpoint) ---- */
 .ofm-config-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr) auto;
-  gap: 10px;
-  align-items: end;
+  grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+  gap: 12px 14px;
+  align-items: start;
 }
 
-.ofm-config-grid.with-custom {
-  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1.2fr) minmax(0, 0.9fr) auto;
+.ofm-config-span2 {
+  grid-column: 1 / -1;
+}
+
+.ofm-protocol-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.ofm-protocol-row .set-select {
+  flex: 1;
+  min-width: 0;
+}
+
+.ofm-protocol-row .button {
+  flex: none;
+  white-space: nowrap;
+}
+
+.ofm-scan-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 12px;
+  border-radius: var(--radius-btn);
+  background: var(--accent-info-soft);
+  border: 1px solid color-mix(in srgb, var(--accent-info) 30%, transparent);
+  font-size: var(--fs-label);
+  color: var(--text-primary);
+  flex-wrap: wrap;
 }
 
 .ofm-key-bar {
@@ -441,6 +495,123 @@
   background: var(--bg-elevated);
 }
 
+/* ---- dual view switch & channel group cards ---- */
+.ofm-view-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border-radius: var(--radius-btn);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  flex: none;
+}
+
+.ofm-view-btn {
+  padding: 5px 10px;
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-label);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: background var(--dur-fast), color var(--dur-fast);
+}
+
+.ofm-view-btn:hover {
+  color: var(--text-primary);
+  background: var(--bg-hover);
+}
+
+.ofm-view-btn[aria-pressed='true'] {
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: var(--shadow-card);
+}
+
+.ofm-account-note {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: var(--radius-btn);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--fs-label);
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.ofm-channel-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ofm-channel-card {
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-card);
+  background: var(--bg-input);
+  overflow: hidden;
+}
+
+.ofm-channel-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 14px;
+  background: var(--bg-elevated);
+  border-bottom: 1px solid transparent;
+  flex-wrap: wrap;
+}
+
+.ofm-channel-card.expanded .ofm-channel-head {
+  border-bottom-color: var(--border-subtle);
+}
+
+.ofm-channel-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  min-width: 220px;
+  text-align: left;
+  cursor: pointer;
+  color: var(--text-primary);
+}
+
+.ofm-channel-title {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ofm-channel-sub {
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
+.ofm-channel-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+.ofm-channel-card .ofm-model-list {
+  border: 0;
+  border-radius: 0;
+}
+
+.ofm-model-display {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.ofm-model-id.subtle {
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
 /* ---- skill evolution bridge ---- */
 .ofm-evolve-card {
   display: flex;
@@ -480,8 +651,7 @@
   .ofm-metrics-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .ofm-config-grid,
-  .ofm-config-grid.with-custom {
+  .ofm-config-grid {
     grid-template-columns: 1fr;
   }
 }

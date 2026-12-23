@@ -40,6 +40,8 @@ const bridge: AxisDesktopBridge = {
   },
   pickDirectory: () => ipcRenderer.invoke('axis:dialog:pick-directory'),
   openExternal: (url: string) => ipcRenderer.invoke('axis:shell:open-external', url),
+  detectOfmStandalone: () => ipcRenderer.invoke('axis:ofm:detect'),
+  launchOfmStandalone: () => ipcRenderer.invoke('axis:ofm:launch'),
   onLockThesis(listener: () => void) {
     const handler = () => listener();
     ipcRenderer.on('axis:lock-thesis', handler);

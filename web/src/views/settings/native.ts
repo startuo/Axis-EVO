@@ -4,6 +4,9 @@ export interface ModelMetadata {
   id: string;
   contextWindow?: number;
   maxOutputTokens?: number;
+  ownedBy?: string;
+  displayName?: string;
+  inputModalities?: string[];
 }
 
 export type ProviderCatalog = NonNullable<BootstrapState['providerCatalog']>;
