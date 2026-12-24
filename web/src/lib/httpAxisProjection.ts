@@ -1,6 +1,6 @@
-import { agentCommand, promptCacheStrategy, stallAction, stallKind, taskContractInput, taskContractStatus, turnImage, verifierMode } from '@axis/protocol';
+import { agentCommand, capabilityKind, promptCacheStrategy, stallAction, stallKind, taskContractInput, taskContractStatus, turnImage, verifierMode } from '@axis/protocol';
 import type {
-  ConversationSummary, Item, JournalEvent, Profile, ServerEvent, Session, Skill, Task,
+  Approval, ConversationSummary, Item, JournalEvent, Profile, ServerEvent, Session, Skill, Task,
   ToolKind, ToolStatus, TurnDecision, TurnStatus, Workspace,
 } from '@axis/protocol';
 
@@ -16,12 +16,16 @@ export function workspaceFrom(value: unknown): Workspace {
   const row = object(value);
   const policy = object(row.policy);
   const evolution = text(policy.evolutionMode);
+  const webDomains = array(policy.webAllowedDomains).filter((entry): entry is string => typeof entry === 'string');
   return { id: text(row.id), name: text(row.name), path: text(row.path),
     mode: policy.writeMode === 'read' ? 'read-only' : 'workspace-write', authorizedAt: text(row.createdAt),
     revisionProfileBound: row.revisionProfileBound === true,
     evolutionPolicy: evolution === 'off' || evolution === 'observe' || evolution === 'auto' ? evolution : undefined,
     memoryMode: policy.memoryMode === 'disabled' ? 'disabled' : 'enabled',
-    verifierMode: verifierMode.safeParse(policy.verifierMode).data };
+    verifierMode: verifierMode.safeParse(policy.verifierMode).data,
+    webAccess: policy.webAccess === 'public' ? 'public' : 'off',
+    webAllowedDomains: webDomains,
+    webProxy: text(policy.webProxy) || 'system' };
 }
 
 export function profileFrom(value: unknown): Profile {
@@ -53,6 +57,7 @@ const terminalState: Record<string, TurnStatus> = {
 function toolKind(name: string): ToolKind {
   if (name.startsWith('git_')) return 'git';
   if (name.startsWith('browser_')) return 'browser';
+  if (name === 'web_fetch' || name === 'web_search') return 'web';
   if (name.includes('skill')) return 'skill';
   if (name.startsWith('run_')) return 'shell';
   if (name.startsWith('patch_')) return 'patch';
@@ -80,6 +85,8 @@ export class ConversationProjection {
   readonly events: JournalEvent[] = [];
   readonly items = new Map<string, Item>();
   readonly turns = new Map<string, TurnRecord>();
+  readonly approvals = new Map<string, Approval>();
+  readonly approvalTurns = new Map<string, { workspaceId: string; turnId: string }>();
   private readonly toolCalls = new Map<string, string>();
   private inputTokens = 0;
   private outputTokens = 0;
@@ -173,16 +180,50 @@ export class ConversationProjection {
       const callId = text(payload.callId);
       this.toolCalls.set(`${turnId}:${callId}`, id);
       const path = text(payload.path);
+      const command = text(payload.command);
+      const query = text(payload.query);
+      const url = text(payload.url);
+      const args: RecordValue | undefined = path ? { path }
+        : command ? { command }
+          : query ? { query }
+            : url ? { url }
+              : undefined;
       append({ ...start, kind: 'tool_call', callId, tool: name, toolKind: toolKind(name), status: 'running',
-        ...(path ? { path, args: { path } } : {}) });
+        ...(path ? { path } : {}), ...(args ? { args } : {}) });
     } else if (kind === 'tool_result') {
       const callId = text(payload.callId);
+      const hasData = payload.data !== undefined && payload.data !== null;
       const data = object(payload.data);
       const exitCode = number(data.exitCode);
-      const error = text(payload.hint) || text(payload.code);
-      const status = exitCode !== undefined && exitCode !== 0 ? 'failed' : toolStatus(text(payload.status));
-      const patch = { status, data, error: error || undefined, exitCode, durationMs: number(payload.hostDurationMs),
-        metadata: { eventId: id, turnId, artifactId: text(data.artifactId) || undefined } };
+      const rawStatus = text(payload.status);
+      const errorCode = text(payload.code) || undefined;
+      const error = text(payload.hint) || errorCode;
+      const status: ToolStatus = rawStatus === 'UNKNOWN'
+        ? 'unknown'
+        : exitCode !== undefined && exitCode !== 0
+          ? 'failed'
+          : toolStatus(rawStatus);
+      const stdout = text(data.stdout);
+      const capability = capabilityKind.safeParse(payload.capability).data;
+      const settingsSection = text(payload.settingsSection) || undefined;
+      const metadata = {
+        eventId: id,
+        turnId,
+        artifactId: text(data.artifactId) || undefined,
+        ...(capability ? { capability } : {}),
+        ...(settingsSection ? { settingsSection } : {}),
+        ...(errorCode ? { errorCode } : {}),
+      };
+      const patch = {
+        status,
+        data: hasData ? payload.data : data,
+        error: error || undefined,
+        exitCode,
+        durationMs: number(payload.hostDurationMs),
+        ...(stdout ? { output: stdout } : {}),
+        ...(data.outputTruncated === true ? { outputTruncated: true } : {}),
+        metadata,
+      };
       const itemId = this.toolCalls.get(`${turnId}:${callId}`);
       const item = itemId ? this.items.get(itemId) : undefined;
       if (item) {
@@ -191,6 +232,30 @@ export class ConversationProjection {
       } else {
         append({ ...start, kind: 'tool_result', ...patch, callId });
       }
+    } else if (kind === 'command_approval_request') {
+      const risk = payload.risk === 'high' ? 'high' : payload.risk === 'low' ? 'low' : 'medium';
+      const approvalItem: Approval = {
+        id,
+        sessionId,
+        kind: 'command',
+        risk,
+        summary: text(payload.summary) || `本机执行：${array(payload.argv).map((entry) => String(entry)).join(' ')}`,
+        detail: text(payload.detail),
+        status: 'pending',
+        createdAt,
+      };
+      this.approvals.set(id, approvalItem);
+      this.approvalTurns.set(id, { workspaceId: event.workspaceId, turnId });
+      output.push({ type: 'approval.requested', approval: approvalItem });
+    } else if (kind === 'command_approval_decision') {
+      const approvalId = text(payload.approvalId);
+      const status: Exclude<Approval['status'], 'pending'> = payload.status === 'approved'
+        ? 'approved' : payload.status === 'expired' ? 'expired' : 'denied';
+      const existing = this.approvals.get(approvalId);
+      if (existing) {
+        this.approvals.set(approvalId, { ...existing, status, resolvedAt: createdAt });
+      }
+      if (approvalId) output.push({ type: 'approval.resolved', approvalId, status });
     } else if (kind === 'artifact' && payload.document && payload.verification === 'EXACT_BYTES') {
       append({ ...start, kind: 'tool_result', data: { ...payload, artifactId: id },
         metadata: { ...start.metadata, artifactId: id } });
@@ -283,8 +348,17 @@ export class ConversationProjection {
         }
         if (!turn.silentTask) output.push({ type: 'task.updated', task: turn.task });
       }
-      if (status) output.push({ type: 'turn.completed', sessionId, turnId, status, code,
-        circuitBreaker: decision?.status === 'TRIPPED' ? decision : undefined, deliveryValidation: turn?.delivery });
+      if (status) {
+        for (const [approvalId, current] of this.approvals.entries()) {
+          const target = this.approvalTurns.get(approvalId);
+          if (target?.turnId === turnId && current.status === 'pending') {
+            this.approvals.set(approvalId, { ...current, status: 'expired', resolvedAt: createdAt });
+            output.push({ type: 'approval.resolved', approvalId, status: 'expired' });
+          }
+        }
+        output.push({ type: 'turn.completed', sessionId, turnId, status, code,
+          circuitBreaker: decision?.status === 'TRIPPED' ? decision : undefined, deliveryValidation: turn?.delivery });
+      }
     }
     return output;
   }

@@ -14,8 +14,10 @@ import { ListChecks, MessageSquareText } from 'lucide-react';
 import type { Profile, Session, Settings, Workspace } from '@axis/protocol';
 import { Composer, type ComposerDrafts } from '../../components/Composer';
 import { EmptyState } from '../../components/EmptyState';
+import { useToast } from '../../components/Toasts';
 import { useConversation } from '../../hooks/useConversation';
 import type { Route } from '../../hooks/useHashRoute';
+import { useSocket } from '../../hooks/useSocket';
 import { useTurnSender, type TurnAttachment } from '../../hooks/useTurnSender';
 import { DEFAULT_GREETING, pickNextGreeting } from '../../lib/greetings';
 import { extractArtifacts } from '../../lib/artifacts';
@@ -96,6 +98,8 @@ export function WorkView({
   onOpenReview, onReviewMaterialChange, theme = 'dark', greetingTick = 0, onHeroPulse, onThreadChange, onOpenModelSettings, drafts,
 }: WorkViewProps) {
   const { tasks, sessions: liveSessions } = useWorkData();
+  const { request } = useSocket();
+  const toast = useToast();
   const reduce = useReducedMotion();
   const [greeting, setGreeting] = useState(DEFAULT_GREETING);
   const lastGreetingTick = useRef(greetingTick);
@@ -153,6 +157,14 @@ export function WorkView({
   const handleSend = (text: string, attachments: TurnAttachment[]) => {
     // Creating the session selects it in the center column; we stay in Work.
     return sender.send(text, attachments, { mode: effectiveMode, profileId, workspaceId });
+  };
+
+  const quickMountSource = async (input: { path: string; name: string; kind: 'knowledge' | 'skills' }) => {
+    if (!workspaceId) return;
+    await request('workspace.sourceAdd', {
+      workspaceId, name: input.name, path: input.path, kind: input.kind, shareWithProvider: true,
+    });
+    toast.push('success', `已挂载只读资料目录：${input.name}`);
   };
 
   const hasSelection = selection !== null && (selectedTask !== null || selectedSession !== null);
@@ -265,6 +277,7 @@ export function WorkView({
             settings={settings}
             onSessionCreated={onSessionCreated}
             onOpenModelSettings={onOpenModelSettings}
+            navigate={navigate}
             drafts={drafts}
             onReviewEvidence={() => {
               setFileRequest(null);
@@ -306,6 +319,9 @@ export function WorkView({
               onSend={handleSend}
               onCancel={sender.cancel}
               onOpenPlugins={() => navigate('skills')}
+              onQuickMountSource={import.meta.env.MODE === 'test' ? undefined : quickMountSource}
+              onNavigate={navigate}
+              onNotify={toast.push}
               prefill={prefill}
               onPrefillConsumed={() => setPrefill(null)}
             />

@@ -3,6 +3,7 @@ import { useEffect, useState } from 'react';
 import { LoaderCircle, Sparkles } from 'lucide-react';
 import type { Settings, Workspace } from '@axis/protocol';
 import { useToast } from '../../../components/Toasts';
+import '../../../components/capability.css';
 import { errorMessage } from '../../../lib/format';
 import type { useSocket } from '../../../hooks/useSocket';
 import { EmptyHint, Field, SectionHeader, Select } from '../ui';
@@ -85,7 +86,148 @@ export function EvolutionSection({ settings, refreshSettings, request, pythonWor
         AUTO 尚未绑定修订模型。请在工作区演化策略中绑定修订模型及版本，否则需要改写的候选将停在观察阶段。
       </p>}
       {pythonWorkspaces && <CodexMode request={request} />}
+      {pythonWorkspaces && <HarnessPhase0Card request={request} />}
     </section>
+  );
+}
+
+interface HarnessSignalsSummary {
+  sinceDays: number;
+  activeDays: number;
+  totalTurns: number;
+  negativeSignalTurns: number;
+  positiveSignalTurns?: number;
+  phase1Gate: {
+    minDays: number;
+    minNegativeTurns: number;
+    daysMet: boolean;
+    negativeTurnsMet: boolean;
+    ready: boolean;
+  };
+  topRejectionCodes: Array<{ code: string; count: number }>;
+}
+
+function parseHarnessSignals(raw: unknown): HarnessSignalsSummary | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const obj = raw as Record<string, unknown>;
+  const gate = obj.phase1Gate;
+  if (!gate || typeof gate !== 'object' || Array.isArray(gate)) return null;
+  const gateObj = gate as Record<string, unknown>;
+  if (typeof obj.totalTurns !== 'number' || typeof obj.negativeSignalTurns !== 'number' || typeof obj.activeDays !== 'number') {
+    return null;
+  }
+  const minDays = typeof gateObj.minDays === 'number' && gateObj.minDays > 0 ? gateObj.minDays : 7;
+  const minNegativeTurns = typeof gateObj.minNegativeTurns === 'number' && gateObj.minNegativeTurns > 0
+    ? gateObj.minNegativeTurns : 30;
+  const topRejectionCodes = Array.isArray(obj.topRejectionCodes)
+    ? obj.topRejectionCodes
+        .filter((entry): entry is { code: string; count: number } => Boolean(
+          entry && typeof entry === 'object'
+          && typeof (entry as Record<string, unknown>).code === 'string'
+          && typeof (entry as Record<string, unknown>).count === 'number',
+        ))
+        .slice(0, 6)
+    : [];
+  return {
+    sinceDays: typeof obj.sinceDays === 'number' && obj.sinceDays > 0 ? obj.sinceDays : 7,
+    activeDays: Math.max(0, Math.floor(obj.activeDays)),
+    totalTurns: Math.max(0, Math.floor(obj.totalTurns)),
+    negativeSignalTurns: Math.max(0, Math.floor(obj.negativeSignalTurns)),
+    positiveSignalTurns: typeof obj.positiveSignalTurns === 'number' ? Math.max(0, Math.floor(obj.positiveSignalTurns)) : undefined,
+    phase1Gate: {
+      minDays,
+      minNegativeTurns,
+      daysMet: gateObj.daysMet === true,
+      negativeTurnsMet: gateObj.negativeTurnsMet === true,
+      ready: gateObj.ready === true,
+    },
+    topRejectionCodes,
+  };
+}
+
+function HarnessPhase0Card({ request }: Pick<EvolutionSectionProps, 'request'>) {
+  const [summary, setSummary] = useState<HarnessSignalsSummary | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    void request<unknown>('harness.signals', { days: 7 })
+      .then((value) => {
+        if (active) setSummary(parseHarnessSignals(value));
+      })
+      .catch(() => {
+        if (active) setSummary(null);
+      });
+    return () => { active = false; };
+  }, [request]);
+
+  if (!summary) return null;
+
+  const daysPct = Math.min(100, Math.round((summary.activeDays / summary.phase1Gate.minDays) * 100));
+  const negPct = Math.min(100, Math.round((summary.negativeSignalTurns / summary.phase1Gate.minNegativeTurns) * 100));
+
+  return (
+    <div className="set-card cap-harness-card" aria-label="Harness 第 0 阶段轨迹积累">
+      <div className="cap-harness-head">
+        <strong className="cap-harness-title">Harness 第 0 阶段轨迹积累</strong>
+        <span className={`chip ${summary.phase1Gate.ready ? 'success' : 'muted'}`}>
+          {summary.phase1Gate.ready ? '已达第 1 阶段门槛' : '只读信号积累中'}
+        </span>
+      </div>
+      <p className="set-policy-desc">
+        基于本机已有会话日志只读聚合，不写入记录，不展示任何提示词或文件内容。
+      </p>
+      <div className="cap-harness-metrics">
+        <div className="cap-harness-metric">
+          <span className="cap-harness-metric-label">近 {summary.sinceDays} 天轮次</span>
+          <span className="cap-harness-metric-value">{summary.totalTurns}</span>
+        </div>
+        <div className="cap-harness-metric">
+          <span className="cap-harness-metric-label">负信号轮次</span>
+          <span className="cap-harness-metric-value">{summary.negativeSignalTurns}</span>
+        </div>
+      </div>
+      <div className="cap-harness-gates">
+        <div className="cap-harness-gate-row">
+          <div className="cap-harness-gate-top">
+            <span>第 1 阶段活跃天数门槛</span>
+            <span className="cap-harness-gate-count">
+              {summary.activeDays} / {summary.phase1Gate.minDays} 天
+            </span>
+          </div>
+          <div className="cap-harness-gate-track" aria-hidden>
+            <div
+              className={`cap-harness-gate-fill${summary.phase1Gate.daysMet ? ' met' : ''}`}
+              style={{ width: `${daysPct}%` }}
+            />
+          </div>
+        </div>
+        <div className="cap-harness-gate-row">
+          <div className="cap-harness-gate-top">
+            <span>第 1 阶段负信号轨迹门槛</span>
+            <span className="cap-harness-gate-count">
+              {summary.negativeSignalTurns} / {summary.phase1Gate.minNegativeTurns} 条
+            </span>
+          </div>
+          <div className="cap-harness-gate-track" aria-hidden>
+            <div
+              className={`cap-harness-gate-fill${summary.phase1Gate.negativeTurnsMet ? ' met' : ''}`}
+              style={{ width: `${negPct}%` }}
+            />
+          </div>
+        </div>
+      </div>
+      {summary.topRejectionCodes.length > 0 && (
+        <div className="cap-harness-codes" aria-label="主要拒答码">
+          <span className="cap-harness-codes-label">主要拒答码</span>
+          {summary.topRejectionCodes.map((entry) => (
+            <span key={entry.code} className="cap-harness-code-pill">
+              <code>{entry.code}</code>
+              <span>{entry.count}</span>
+            </span>
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 

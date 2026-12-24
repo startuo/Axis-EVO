@@ -31,7 +31,7 @@ export function ApprovalCard({ approval }: { approval: Approval }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [scope, setScope] = useState<'once' | 'session'>('once');
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailOpen, setDetailOpen] = useState(approval.kind === 'command' && approval.status === 'pending');
   const Icon = KIND_ICON[approval.kind];
   const risk = RISK_META[approval.risk];
   const pending = approval.status === 'pending';

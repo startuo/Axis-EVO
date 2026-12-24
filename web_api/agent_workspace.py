@@ -10,6 +10,7 @@ from uuid import uuid4
 from axis_evo.sandbox import WorkspacePathResolver
 from .agent_evolution_policy import MODES, read_policy
 from .agent_store import identity
+from .agent_web import normalize_allowed_domains, validate_web_proxy
 from .schemas import ApiError, no_redirected_parents, public_text
 
 MAX_FILE_BYTES = 128 * 1024
@@ -162,20 +163,27 @@ class AgentWorkspaces:
     def settings_change(self, workspace_id, body):
         current = self.get(workspace_id)['policy']
         legacy = {'writeMode', 'evolutionMode', 'style'}
-        allowed = legacy | {'stallReadSteps', 'verifierMode', 'memoryMode'}
+        allowed = legacy | {'stallReadSteps', 'verifierMode', 'memoryMode', 'webAccess', 'webAllowedDomains', 'webProxy'}
         if (type(body) is not dict or not body or not body.keys() <= allowed
                 or ('writeMode' in body and body['writeMode'] not in ('read', 'write'))
                 or ('style' in body and body['style'] not in ('concise', 'balanced', 'detailed'))
                 or ('evolutionMode' in body and (not legacy <= body.keys()
                                                  or body['evolutionMode'] not in WORKSPACE_EVOLUTION_MODES))):
             fail('WORKSPACE_POLICY_INVALID', '工作区策略无效。')
-        if 'stallReadSteps' in body and (type(body['stallReadSteps']) is not int or not 4 <= body['stallReadSteps'] <= 16):
+        normalized = dict(body)
+        if 'stallReadSteps' in normalized and (type(normalized['stallReadSteps']) is not int or not 4 <= normalized['stallReadSteps'] <= 16):
             fail('WORKSPACE_POLICY_INVALID', '只读停滞窗口须为4至16步。')
-        if 'verifierMode' in body and body['verifierMode'] not in ('off','on_delivery','always'):
+        if 'verifierMode' in normalized and normalized['verifierMode'] not in ('off','on_delivery','always'):
             fail('WORKSPACE_POLICY_INVALID', '独立验证模式无效。')
-        if 'memoryMode' in body and body['memoryMode'] not in ('enabled','disabled'):
+        if 'memoryMode' in normalized and normalized['memoryMode'] not in ('enabled','disabled'):
             fail('WORKSPACE_POLICY_INVALID','记忆模式无效。')
-        settings = current | body
+        if 'webAccess' in normalized and normalized['webAccess'] not in ('off', 'public'):
+            fail('WORKSPACE_POLICY_INVALID', '联网检索模式无效，请选择关闭或允许公网只读检索。')
+        if 'webAllowedDomains' in normalized:
+            normalized['webAllowedDomains'] = normalize_allowed_domains(normalized['webAllowedDomains'])
+        if 'webProxy' in normalized:
+            normalized['webProxy'] = validate_web_proxy(normalized['webProxy'])
+        settings = current | normalized
         settings.pop('evolutionMode')
         current.pop('evolutionMode')
         return settings if settings != current else None

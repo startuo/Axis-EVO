@@ -1,0 +1,458 @@
+/* Capability status strip, rejection authorization cards, inline turn feedback,
+   and Harness Phase 0 signal summary. Uses theme tokens only; all sizes >= 12px. */
+
+/* ---- Composer capability status strip ---- */
+.cap-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.cap-chip-wrap {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+
+.cap-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 24px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-label);
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  max-width: 100%;
+  transition: background var(--dur-fast), border-color var(--dur-fast), color var(--dur-fast), transform var(--dur-fast) var(--ease-out);
+}
+
+.cap-chip:hover,
+.cap-chip.open {
+  background: var(--bg-hover);
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+
+.cap-chip:active {
+  transform: scale(0.97);
+}
+
+.cap-chip svg {
+  flex: 0 0 auto;
+  color: var(--text-muted);
+}
+
+.cap-chip.tone-success svg {
+  color: var(--accent-success);
+}
+
+.cap-chip.tone-info svg {
+  color: var(--accent-info);
+}
+
+.cap-chip.tone-warn svg {
+  color: var(--accent-warn);
+}
+
+.cap-chip-name {
+  color: var(--text-secondary);
+}
+
+.cap-chip-val {
+  color: var(--text-muted);
+  font-weight: 400;
+}
+
+.cap-chip.tone-success .cap-chip-val,
+.cap-chip.tone-info .cap-chip-val,
+.cap-chip.tone-warn .cap-chip-val {
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.cap-pop {
+  position: absolute;
+  bottom: calc(100% + 8px);
+  left: 0;
+  z-index: 65;
+  width: min(320px, calc(100vw - 40px));
+  padding: 12px 14px;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(16px) saturate(140%);
+  backdrop-filter: blur(16px) saturate(140%);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-card);
+  box-shadow: var(--shadow-pop);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: var(--fs-label);
+}
+
+.cap-pop-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cap-pop-desc {
+  margin: 0;
+  font-size: var(--fs-label);
+  line-height: 1.55;
+  color: var(--text-secondary);
+}
+
+.cap-pop-note {
+  margin: 0;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-warn-soft);
+  color: var(--accent-warn);
+  font-size: var(--fs-label);
+  line-height: 1.45;
+}
+
+.cap-pop-error {
+  margin: 0;
+  font-size: var(--fs-label);
+  color: var(--accent-danger);
+  line-height: 1.45;
+}
+
+.cap-pop-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 2px;
+}
+
+.cap-btn {
+  padding: 5px 10px;
+  font-size: var(--fs-label);
+}
+
+/* ---- Inline capability rejection authorization card ---- */
+.cap-req-card {
+  margin: 6px 0 4px 20px;
+  padding: 11px 13px;
+  border-radius: var(--radius-card);
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--accent-warn);
+  box-shadow: var(--shadow-card);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cap-req-card.standalone {
+  margin-left: 0;
+}
+
+.cap-req-card.enabled {
+  border-left-color: var(--accent-success);
+}
+
+.cap-req-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cap-req-icon {
+  color: var(--accent-warn);
+  flex: 0 0 auto;
+}
+
+.cap-req-card.enabled .cap-req-icon {
+  color: var(--accent-success);
+}
+
+.cap-req-title {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cap-req-code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  padding: 1px 6px;
+  border-radius: var(--radius-sm);
+  overflow-wrap: anywhere;
+}
+
+.cap-req-desc {
+  margin: 0;
+  font-size: var(--fs-label);
+  color: var(--text-secondary);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.cap-req-note {
+  margin: 0;
+  font-size: var(--fs-label);
+  color: var(--accent-warn);
+  line-height: 1.45;
+}
+
+.cap-req-ok {
+  margin: 0;
+  font-size: var(--fs-label);
+  color: var(--accent-success);
+  line-height: 1.45;
+}
+
+.cap-req-error {
+  margin: 0;
+  font-size: var(--fs-label);
+  color: var(--accent-danger);
+  line-height: 1.45;
+}
+
+.cap-req-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+/* ---- UNKNOWN outcome status accents in ToolActivityGroup ---- */
+.act-glyph-warn {
+  color: var(--accent-warn);
+}
+
+.act-group.has-warn .act-group-toggle {
+  color: var(--accent-warn);
+}
+
+.act-exit-unknown {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  font-weight: 500;
+  color: var(--accent-warn);
+  background: var(--accent-warn-soft);
+  padding: 0 6px;
+  border-radius: var(--radius-sm);
+  flex: 0 0 auto;
+}
+
+/* ---- Inline turn feedback controls ---- */
+.turn-feedback-bar {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+  margin-top: 8px;
+  opacity: 0.76;
+  transition: opacity var(--dur-fast);
+}
+
+.msg-assistant:hover .turn-feedback-bar,
+.turn-feedback-bar:focus-within,
+.turn-feedback-bar.submitted {
+  opacity: 1;
+}
+
+.turn-feedback-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+  transition: background var(--dur-fast), color var(--dur-fast), border-color var(--dur-fast);
+}
+
+.turn-feedback-btn:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.turn-feedback-btn.selected-positive {
+  background: var(--accent-success-soft);
+  color: var(--accent-success);
+  border-color: var(--accent-success);
+}
+
+.turn-feedback-btn.selected-negative {
+  background: var(--accent-warn-soft);
+  color: var(--accent-warn);
+  border-color: var(--accent-warn);
+}
+
+.turn-feedback-btn:disabled {
+  cursor: default;
+}
+
+/* ---- Harness Phase 0 signal summary card (EvolutionSection) ---- */
+.cap-harness-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cap-harness-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.cap-harness-title {
+  font-size: var(--fs-ui);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.cap-harness-metrics {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  gap: 10px;
+}
+
+.cap-harness-metric {
+  padding: 10px 12px;
+  border-radius: var(--radius-btn);
+  background: var(--bg-input);
+  border: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.cap-harness-metric-label {
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
+.cap-harness-metric-value {
+  font-size: var(--fs-title);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.cap-harness-gates {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.cap-harness-gate-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.cap-harness-gate-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: var(--fs-label);
+  color: var(--text-secondary);
+}
+
+.cap-harness-gate-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text-primary);
+}
+
+.cap-harness-gate-track {
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-hover);
+  overflow: hidden;
+}
+
+.cap-harness-gate-fill {
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent-info);
+  transition: width var(--dur-med) var(--ease-out);
+}
+
+.cap-harness-gate-fill.met {
+  background: var(--accent-success);
+}
+
+.cap-harness-codes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-top: 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.cap-harness-codes-label {
+  font-size: var(--fs-label);
+  color: var(--text-muted);
+}
+
+.cap-harness-code-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--bg-code);
+  border: 1px solid var(--border-subtle);
+  font-size: var(--fs-label);
+  color: var(--text-secondary);
+}
+
+.cap-harness-code-pill code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-label);
+  color: var(--text-primary);
+}
+
+@media (max-width: 640px) {
+  .cap-req-card {
+    margin-left: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cap-chip,
+  .turn-feedback-bar,
+  .turn-feedback-btn,
+  .cap-harness-gate-fill {
+    transition: none;
+  }
+
+  .cap-chip:active {
+    transform: none;
+  }
+}

@@ -76,6 +76,9 @@ export function useConversation(sessionId: string | null): ConversationHook {
         if (res && typeof res === 'object' && 'turnRunning' in res && typeof res.turnRunning === 'boolean') {
           setTurnRunning(res.turnRunning);
         }
+        if (res && typeof res === 'object' && 'approvals' in res && Array.isArray((res as { approvals?: unknown }).approvals)) {
+          setApprovals((res as { approvals: Approval[] }).approvals);
+        }
         release = watchConversation(sessionId);
         setLoading(false);
       })

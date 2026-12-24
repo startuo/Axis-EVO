@@ -1,7 +1,7 @@
 {
-  "version": "0.2.0-preview.2",
-  "versionTuple": [0, 2, 0, 2],
+  "version": "0.2.0-preview.3",
+  "versionTuple": [0, 2, 0, 3],
   "channel": "preview",
-  "tag": "v0.2.0-preview.2",
-  "releaseNotes": "0.2.0-preview.2 concludes the 0.2.0 preview line with 33 architecture-governance commits (0 Python/TypeScript cycles, up to 16.85x faster SQLite schema checks), AXOWN001 ownership-verified SFX uninstall protection, isolated SFX update feed (latest-sfx.json), 53 trimmed Electron locales, Windows ProgramData child-environment fix, 82 publicly verifiable Core tests with Ubuntu/Windows CI, and judge-facing README/5-minute defense script."
+  "tag": "v0.2.0-preview.3",
+  "releaseNotes": "0.2.0-preview.3 introduces keyless public web search/fetch, Docker-free controlled host execution with in-chat approval, a workspace capability strip with Docker-guided settings jump, rich tool result views for web search/fetch/command, turn feedback controls, and a read-only Harness Phase 0 trajectory signal digest."
 }

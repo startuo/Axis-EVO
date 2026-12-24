@@ -1,6 +1,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
-import { BookOpen, Plus } from 'lucide-react';
+import { BookOpen, FolderOpen, Plus } from 'lucide-react';
 import type { Workspace } from '@axis/protocol';
+import { getAxisDesktop } from '../../../lib/desktopBridge';
 import { errorMessage } from '../../../lib/format';
 import { ConfirmButton, EmptyHint, Field, SectionHeader, Select, TextInput } from '../ui';
 import type { SettingsData } from '../useSettingsData';
@@ -45,6 +46,23 @@ function SourceList({ workspaceId, request }: { workspaceId: string; request: Re
   const [path, setPath] = useState('');
   const [kind, setKind] = useState<WorkspaceSource['kind']>('knowledge');
   const [consent, setConsent] = useState(false);
+  const desktop = getAxisDesktop();
+
+  const pickDirectory = async () => {
+    if (!desktop) return;
+    try {
+      const selected = await desktop.pickDirectory();
+      if (selected) {
+        setPath(selected);
+        if (!name.trim()) {
+          const leaf = selected.split(/[\\/]/).filter(Boolean).at(-1);
+          if (leaf) setName(leaf);
+        }
+      }
+    } catch {
+      // 用户取消选择时静默忽略
+    }
+  };
 
   useEffect(() => {
     let active = true;
@@ -102,7 +120,14 @@ function SourceList({ workspaceId, request }: { workspaceId: string; request: Re
             <h3 className="set-card-title">连接新来源</h3>
             <div className="set-form-grid">
               <Field label="资料目录">
-                <TextInput value={path} onChange={(event) => setPath(event.target.value)} placeholder="例如 F:/projects/notes" required />
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'center', width: '100%' }}>
+                  <TextInput value={path} onChange={(event) => setPath(event.target.value)} placeholder="例如 F:/projects/notes" required />
+                  {desktop && (
+                    <button type="button" className="button" style={{ flex: 'none' }} onClick={() => void pickDirectory()}>
+                      <FolderOpen size={14} aria-hidden /> 选择目录
+                    </button>
+                  )}
+                </div>
               </Field>
               <Field label="来源名称">
                 <TextInput value={name} onChange={(event) => setName(event.target.value)} maxLength={80} required />

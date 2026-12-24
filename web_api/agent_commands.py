@@ -14,7 +14,7 @@ COMMAND_GUIDANCE = {
 OBSERVATION_TOOLS = frozenset({
     'git_status', 'git_log', 'git_diff', 'project_overview', 'list_files', 'search',
     'read_file', 'read_document', 'inspect_changes', 'find_skills',
-    'browser_read', 'browser_snapshot', 'update_plan',
+    'browser_read', 'browser_snapshot', 'web_search', 'web_fetch', 'update_plan',
 }) | MEMORY_TOOLS
 READ_ONLY_COMMANDS = frozenset({'plan', 'review'})
 COMMANDS = HOST_ONLY_COMMANDS | COMMAND_GUIDANCE.keys()

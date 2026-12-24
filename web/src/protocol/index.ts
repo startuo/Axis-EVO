@@ -25,6 +25,9 @@ export type ToolKind = z.infer<typeof toolKind>;
 export const toolStatus = z.enum(['pending', 'running', 'success', 'failed', 'unknown', 'rejected']);
 export type ToolStatus = z.infer<typeof toolStatus>;
 
+export const capabilityKind = z.enum(['execution', 'web', 'browser', 'skills']);
+export type CapabilityKind = z.infer<typeof capabilityKind>;
+
 export const turnStatus = z.enum(['running', 'completed', 'failed', 'cancelled', 'unknown', 'limit-reached', 'blocked']);
 export type TurnStatus = z.infer<typeof turnStatus>;
 
@@ -110,6 +113,9 @@ export const workspace = z.object({
   revisionProfileBound: z.boolean().optional(),
   memoryMode: z.enum(['enabled','disabled']).optional(),
   verifierMode: verifierMode.optional(),
+  webAccess: z.enum(['off', 'public']).optional(),
+  webAllowedDomains: z.array(z.string()).optional(),
+  webProxy: z.string().optional(),
 });
 export type Workspace = z.infer<typeof workspace>;
 
@@ -206,6 +212,9 @@ export const item = z.object({
     turnId: id.optional(),
     command: agentCommand.optional(),
     images: z.array(turnImage).max(4).optional(),
+    capability: capabilityKind.optional(),
+    settingsSection: z.string().max(64).optional(),
+    errorCode: z.string().max(80).optional(),
   }).optional(),
 });
 export type Item = z.infer<typeof item>;
@@ -425,6 +434,12 @@ export const requestParams = {
   'workspace.list': z.object({}),
   'workspace.setMode': z.object({ workspaceId: id, mode: permissionMode }),
   'workspace.setVerifier': z.object({ workspaceId: id, mode: verifierMode }),
+  'workspace.setWebPolicy': z.object({
+    workspaceId: id,
+    webAccess: z.enum(['off', 'public']),
+    webAllowedDomains: z.array(z.string()).max(32).optional(),
+    webProxy: z.string().max(128).optional(),
+  }),
   'workspace.remove': z.object({ workspaceId: id }),
   'profile.list': z.object({}),
   'profile.save': z.union([
@@ -448,6 +463,16 @@ export const requestParams = {
   'task.get': z.object({ taskId: id }),
   'skill.list': z.object({ workspacePath: z.string().optional() }),
   'skill.feedback': z.object({ skillId: id, sessionId: id, rating: z.enum(['positive', 'negative']), comment: z.string().max(4096).default(''), checks: z.array(skillCheck).max(16).default([]) }),
+  'turn.feedback': z.object({
+    turnId: id.optional(),
+    sessionId: id.optional(),
+    rating: z.enum(['positive', 'negative']),
+    comment: z.string().max(4096).default(''),
+    checks: z.array(skillCheck).max(16).default([]),
+    skillId: id.optional(),
+    scope: z.enum(['TASK_ONLY', 'REUSABLE_PREFERENCE']).optional(),
+  }),
+  'harness.signals': z.object({ days: z.number().int().min(1).max(90).optional() }),
   'skill.setPolicy': z.object({ policy: z.enum(['off', 'observe', 'auto']) }),
   'skill.import': z.object({ path: z.string().min(1) }),
   'agent.list': z.object({}),

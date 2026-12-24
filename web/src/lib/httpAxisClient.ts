@@ -197,6 +197,33 @@ export class HttpAxisClient implements AxisClient {
         return this.updateWorkspace(await this.post(`${workspaceRoute(wid)}/settings`,
           { memoryMode: params.mode }));
       }
+      case 'workspace.setWebPolicy': {
+        const wid = text(params.workspaceId);
+        const body: RecordValue = { webAccess: params.webAccess === 'public' ? 'public' : 'off' };
+        if (Array.isArray(params.webAllowedDomains)) body.webAllowedDomains = params.webAllowedDomains;
+        if (typeof params.webProxy === 'string') body.webProxy = params.webProxy;
+        return this.updateWorkspace(await this.post(`${workspaceRoute(wid)}/settings`, body));
+      }
+      case 'approval.respond': {
+        const approvalId = text(params.approvalId);
+        const decision = params.decision === 'approve' ? 'approve' : 'reject';
+        const scope = params.scope === 'session' ? 'session' : 'once';
+        let target: { workspaceId: string; turnId: string; sessionId: string } | null = null;
+        for (const projection of this.projections.values()) {
+          const hit = projection.approvalTurns.get(approvalId);
+          if (hit) {
+            target = { ...hit, sessionId: projection.session.id };
+            break;
+          }
+        }
+        if (!target) fail('STALE_APPROVAL', '找不到对应的待处理命令审批，请刷新会话。');
+        const result = await this.post(
+          `${workspaceRoute(target!.workspaceId)}/turns/${enc(target!.turnId)}/command-decision`,
+          { approvalId, decision, scope },
+        );
+        void this.readSummary(target!.sessionId).catch(() => undefined);
+        return result;
+      }
       case 'profile.list':
         return this.assignProfiles((await this.get(PROVIDERS)).profiles);
       case 'profile.save':
@@ -283,9 +310,10 @@ export class HttpAxisClient implements AxisClient {
       case 'session.get': {
         const id = text(params.sessionId);
         const draft = this.drafts.get(id);
-        if (draft) return { session: draft, items: [] };
+        if (draft) return { session: draft, items: [], approvals: [] };
         const projection = await this.readSummary(id);
         return { session: projection.session, items: [...projection.items.values()].slice(-(number(params.itemLimit) ?? 500)),
+          approvals: [...projection.approvals.values()],
           turnRunning: projection.session.status === 'running' };
       }
       case 'session.changes': {
@@ -431,7 +459,10 @@ export class HttpAxisClient implements AxisClient {
       case 'skill.setPolicy':
         return this.setSkillPolicy(params);
       case 'skill.feedback':
+      case 'turn.feedback':
         return this.skillFeedback(params);
+      case 'harness.signals':
+        return this.get(withQuery(`${AGENT}/harness-signals`, params, ['days']));
       case 'browser.status':
         return this.get(`${AGENT}/browser/status`);
       case 'browser.tabs':
@@ -724,11 +755,15 @@ export class HttpAxisClient implements AxisClient {
   }
 
   private async skillFeedback(params: RecordValue): Promise<RecordValue> {
-    const turnId = text(params.turnId) || (await this.readSummary(text(params.sessionId))).turnId;
+    const turnId = text(params.turnId)
+      || (text(params.sessionId) ? (await this.readSummary(text(params.sessionId))).turnId : null);
     if (!turnId) return fail('TURN_NOT_FOUND', '请先完成一次具有实际回执的会话。');
+    const skillId = text(params.skillId);
     return this.post(`${AGENT}/turns/${enc(turnId)}/feedback`, {
       rating: params.rating, comment: params.comment ?? '', checks: params.checks ?? [],
-      submissionId: crypto.randomUUID(), skillId: params.skillId, scope: params.scope ?? 'TASK_ONLY',
+      submissionId: text(params.submissionId) || crypto.randomUUID(),
+      ...(skillId ? { skillId } : {}),
+      scope: params.scope ?? 'TASK_ONLY',
     });
   }
 

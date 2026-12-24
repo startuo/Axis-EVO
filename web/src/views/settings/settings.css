@@ -214,3 +214,45 @@
 .set-policy-grid.cx-modes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .cx-modes code { color: var(--text-secondary); font-size: 12px; overflow-wrap: anywhere; }
 @media (max-width: 720px) { .set-policy-grid.cx-modes { grid-template-columns: 1fr; } }
+
+.set-mode-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.set-mode-tab {
+  display: flex; align-items: flex-start; gap: 10px; padding: 12px 14px; text-align: left;
+  background: var(--bg-input); border: 1px solid var(--border-subtle); border-radius: var(--radius-card);
+  color: var(--text-secondary); transition: border-color var(--dur-fast), background var(--dur-fast);
+}
+.set-mode-tab:hover { border-color: var(--border-strong); color: var(--text-primary); }
+.set-mode-tab.active {
+  border-color: var(--accent-brand); background: var(--bg-active); color: var(--text-primary);
+}
+.set-mode-tab.active svg { color: var(--accent-brand); }
+.set-mode-tab svg { flex: 0 0 auto; margin-top: 2px; }
+.set-mode-tab-body { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.set-mode-tab-title { font-size: var(--fs-ui); font-weight: 600; color: var(--text-primary); }
+.set-mode-tab-sub { font-size: 12px; color: var(--text-muted); line-height: 1.45; }
+
+.set-callout {
+  padding: 11px 14px; border-radius: var(--radius-btn); border: 1px solid var(--border-subtle);
+  background: var(--bg-input); font-size: var(--fs-label); color: var(--text-secondary); line-height: 1.55;
+}
+.set-callout.info { border-color: var(--accent-info); }
+.set-callout.warn { border-color: var(--accent-warn); color: var(--accent-warn); }
+.set-callout-title { font-size: var(--fs-ui); font-weight: 600; color: var(--text-primary); margin-bottom: 4px; }
+.set-callout-desc { margin: 0; font-size: 12px; color: var(--text-secondary); line-height: 1.55; }
+
+.set-presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.set-preset-btn { font-size: 12px; padding: 5px 10px; }
+
+.set-web-panel {
+  display: flex; flex-direction: column; gap: 10px; padding-top: 12px;
+  border-top: 1px solid var(--border-subtle);
+}
+.set-web-head {
+  display: flex; align-items: center; gap: 7px;
+  font-size: var(--fs-ui); font-weight: 600; color: var(--text-primary);
+}
+.set-web-head svg { color: var(--accent-brand); flex: 0 0 auto; }
+.set-web-foot {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+}
+@media (max-width: 720px) { .set-mode-tabs { grid-template-columns: 1fr; } }

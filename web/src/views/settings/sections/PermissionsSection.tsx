@@ -1,6 +1,6 @@
 /** 权限：默认模式 + 命令规则编辑（allow / prompt / deny，首个匹配生效）。 */
 import { useEffect, useState } from 'react';
-import { LoaderCircle, Plus, Shield, Trash2 } from 'lucide-react';
+import { Globe, LoaderCircle, Plus, Shield, Trash2 } from 'lucide-react';
 import type { PermissionMode, Settings, Workspace } from '@axis/protocol';
 import type { useSocket } from '../../../hooks/useSocket';
 import { useToast } from '../../../components/Toasts';
@@ -25,20 +25,119 @@ export function WorkspacePermissionsSection({ workspaces, request }: {
 }) {
   return (
     <section className="set-section" aria-label="权限">
-      <SectionHeader icon={Shield} title="权限" description="逐个工作区设置读取或写入权限。项目命令由后端在已授权的隔离容器中执行。" />
+      <SectionHeader
+        icon={Shield}
+        title="权限"
+        description="按工作区管理文件读写权限与免 Key 公网只读检索（web_search / web_fetch）。凭据目录与未授权本地目录始终保持物理隔离。"
+      />
       <div className="set-list">
         {!workspaces.length && <EmptyHint>请先授权工作区。</EmptyHint>}
         {workspaces.map((workspace) => (
-          <div className="set-row" key={workspace.id}>
-            <div className="set-row-main">
-              <div className="set-row-title">{workspace.name}</div>
-              <code className="set-row-path" title={workspace.path}>{workspace.path}</code>
-            </div>
-            <div className="set-row-actions"><WorkspaceModeControl workspace={workspace} request={request} /></div>
-          </div>
+          <WorkspacePermissionCard key={workspace.id} workspace={workspace} request={request} />
         ))}
       </div>
     </section>
+  );
+}
+
+function WorkspacePermissionCard({ workspace, request }: {
+  workspace: Workspace;
+  request: ReturnType<typeof useSocket>['request'];
+}) {
+  const toast = useToast();
+  const [webAccess, setWebAccess] = useState<'off' | 'public'>(workspace.webAccess === 'public' ? 'public' : 'off');
+  const [webProxy, setWebProxy] = useState<string>(workspace.webProxy ?? 'system');
+  const [domainsText, setDomainsText] = useState<string>((workspace.webAllowedDomains ?? []).join(', '));
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setWebAccess(workspace.webAccess === 'public' ? 'public' : 'off');
+    setWebProxy(workspace.webProxy ?? 'system');
+    setDomainsText((workspace.webAllowedDomains ?? []).join(', '));
+  }, [workspace.webAccess, workspace.webProxy, workspace.webAllowedDomains]);
+
+  const parsedDomains = () => domainsText
+    .split(/[\n,，]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+
+  const saveWebPolicy = async () => {
+    setBusy(true);
+    try {
+      await request('workspace.setWebPolicy', {
+        workspaceId: workspace.id,
+        webAccess,
+        webAllowedDomains: parsedDomains(),
+        webProxy,
+      });
+      toast.push('success', `${workspace.name} 的联网检索策略已保存`);
+    } catch (error) {
+      toast.push('error', `保存失败：${errorMessage(error)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="set-row set-row-col">
+      <div className="set-row-line">
+        <div className="set-row-main">
+          <div className="set-row-title">{workspace.name}</div>
+          <code className="set-row-path" title={workspace.path}>{workspace.path}</code>
+        </div>
+        <div className="set-row-actions"><WorkspaceModeControl workspace={workspace} request={request} /></div>
+      </div>
+
+      <div className="set-web-panel">
+        <div className="set-web-head">
+          <Globe size={14} aria-hidden />
+          <span>联网只读检索（web_search / web_fetch）</span>
+        </div>
+        <div className="set-form-grid">
+          <Field label="公网检索权限" hint="免 API Key，仅允许标准 HTTPS (443) 公开页面只读抓取。">
+            <Select
+              aria-label={`${workspace.name} 联网只读检索`}
+              value={webAccess}
+              disabled={busy}
+              onChange={(event) => setWebAccess(event.target.value as 'off' | 'public')}
+            >
+              <option value="off">关闭（默认离线）</option>
+              <option value="public">允许公网只读检索</option>
+            </Select>
+          </Field>
+          <Field label="联网代理模式" hint="使用系统代理时自动跟随本机网络配置。">
+            <Select
+              aria-label={`${workspace.name} 联网代理`}
+              value={webProxy === 'direct' ? 'direct' : 'system'}
+              disabled={busy || webAccess === 'off'}
+              onChange={(event) => setWebProxy(event.target.value)}
+            >
+              <option value="system">跟随系统代理</option>
+              <option value="direct">直连公网</option>
+            </Select>
+          </Field>
+        </div>
+        {webAccess === 'public' && (
+          <Field label="域名白名单（可选）" hint="逗号或换行分隔，例如 docs.python.org, github.com。留空表示允许所有合规公网 HTTPS 域名。">
+            <TextInput
+              aria-label={`${workspace.name} 联网域名白名单`}
+              value={domainsText}
+              disabled={busy}
+              placeholder="留空不限域名，或填写 docs.python.org, github.com"
+              onChange={(event) => setDomainsText(event.target.value)}
+            />
+          </Field>
+        )}
+        <div className="set-web-foot">
+          <span className="set-field-hint">
+            自动拦截内网 IP、本机回环与越界重定向，不发送 Cookie 与凭据，抓取正文一律按不可信材料隔离处理。
+          </span>
+          <button type="button" className="button primary" disabled={busy} onClick={() => void saveWebPolicy()}>
+            {busy && <LoaderCircle size={14} className="spin" aria-hidden />} 保存联网策略
+          </button>
+        </div>
+      </div>
+    </div>
   );
 }
 

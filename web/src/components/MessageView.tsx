@@ -1,7 +1,7 @@
 /** Renders one transcript item by kind: messages, reasoning, tools, diffs, plans, errors. */
 import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
-import { Brain, Check, ChevronRight } from 'lucide-react';
+import { Brain, Check, ChevronRight, ThumbsDown, ThumbsUp } from 'lucide-react';
 import type { Item, TurnImage } from '@axis/protocol';
 import { useAppearanceState } from '../hooks/useTheme';
 import { extractArtifacts } from '../lib/artifacts';
@@ -9,6 +9,11 @@ import { turnImageUrl } from '../lib/composerImages';
 import { truncate } from '../lib/format';
 import { ApprovalCard } from './ApprovalCard';
 import { ArtifactCard } from './ArtifactCard';
+import {
+  CapabilityRequestCard,
+  resolveCapabilityRejection,
+  type CapabilityActionContext,
+} from './CapabilityRequestCard';
 import { DiffCard } from './DiffCard';
 import { Markdown } from './Markdown';
 import { PlanCard } from './PlanCard';
@@ -63,7 +68,21 @@ export function ReasoningBlock({ item }: { item: Item }) {
   );
 }
 
-function ResultCard({ item }: { item: Item }) {
+function ResultCard({ item, capabilityContext }: { item: Item; capabilityContext?: CapabilityActionContext }) {
+  const rejection = resolveCapabilityRejection(item);
+  if (rejection) {
+    return (
+      <CapabilityRequestCard
+        rejection={rejection}
+        standalone
+        workspaceId={capabilityContext?.workspaceId}
+        running={capabilityContext?.running}
+        onNavigate={capabilityContext?.onNavigate}
+        onRetryLastUserTurn={capabilityContext?.onRetryLastUserTurn}
+        onNotify={capabilityContext?.onNotify}
+      />
+    );
+  }
   if (item.error) {
     return <TurnError error={item.error} />;
   }
@@ -141,7 +160,17 @@ function inferMemoryReceiptCommand(text: string): MemoryCommand | undefined {
   return undefined;
 }
 
-function AssistantMessage({ item, onOpenFile }: { item: Item; onOpenFile?: FileAction }) {
+export interface TurnFeedbackProps {
+  rating?: 'positive' | 'negative';
+  busy?: boolean;
+  onSubmit: (rating: 'positive' | 'negative') => void;
+}
+
+function AssistantMessage({ item, onOpenFile, turnFeedback }: {
+  item: Item;
+  onOpenFile?: FileAction;
+  turnFeedback?: TurnFeedbackProps;
+}) {
   const containerRef = useRef<HTMLDivElement>(null);
   const { uiStyle, motionTier } = useAppearanceState();
   const text = item.text ?? '';
@@ -155,6 +184,10 @@ function AssistantMessage({ item, onOpenFile }: { item: Item; onOpenFile?: FileA
   const memoryCommand: MemoryCommand | undefined = rawCommand === 'remember' || rawCommand === 'forget' || rawCommand === 'memory'
     ? rawCommand
     : inferredCommand;
+  const showFeedback = Boolean(
+    turnFeedback && !item.streaming && !memoryCommand && item.metadata?.turnId && text.trim(),
+  );
+  const submitted = Boolean(turnFeedback?.rating);
   return (
     <div className="msg-assistant" ref={containerRef}>
       {memoryCommand
@@ -163,19 +196,58 @@ function AssistantMessage({ item, onOpenFile }: { item: Item; onOpenFile?: FileA
       {item.streaming && <span className="stream-cursor" aria-hidden />}
       {item.streaming && uiStyle === 'obsidian-prism' && motionTier === 'standard' &&
         <Suspense fallback={null}><PrismInkStream containerRef={containerRef} text={text} /></Suspense>}
+      {showFeedback && turnFeedback && (
+        <div
+          className={`turn-feedback-bar${submitted ? ' submitted' : ''}`}
+          role="group"
+          aria-label="本轮回答反馈"
+        >
+          <button
+            type="button"
+            className={`turn-feedback-btn${turnFeedback.rating === 'positive' ? ' selected-positive' : ''}`}
+            aria-label="符合预期"
+            aria-pressed={turnFeedback.rating === 'positive'}
+            title="符合预期"
+            disabled={Boolean(turnFeedback.busy) || submitted}
+            onClick={() => turnFeedback.onSubmit('positive')}
+          >
+            <ThumbsUp size={13} aria-hidden />
+            <span>符合预期</span>
+          </button>
+          <button
+            type="button"
+            className={`turn-feedback-btn${turnFeedback.rating === 'negative' ? ' selected-negative' : ''}`}
+            aria-label="需要改进"
+            aria-pressed={turnFeedback.rating === 'negative'}
+            title="需要改进"
+            disabled={Boolean(turnFeedback.busy) || submitted}
+            onClick={() => turnFeedback.onSubmit('negative')}
+          >
+            <ThumbsDown size={13} aria-hidden />
+            <span>需要改进</span>
+          </button>
+        </div>
+      )}
     </div>
   );
 }
 
-export function MessageView({ item, onOpenFile, onReferenceFile, collapsiblePlan }: {
-  item: Item; onOpenFile?: FileAction; onReferenceFile?: FileAction; collapsiblePlan?: boolean;
+export function MessageView({
+  item, onOpenFile, onReferenceFile, collapsiblePlan, capabilityContext, turnFeedback,
+}: {
+  item: Item;
+  onOpenFile?: FileAction;
+  onReferenceFile?: FileAction;
+  collapsiblePlan?: boolean;
+  capabilityContext?: CapabilityActionContext;
+  turnFeedback?: TurnFeedbackProps;
 }) {
   switch (item.kind) {
     case 'message':
       if (item.role === 'user') {
         return <UserMessage item={item} />;
       }
-      return <AssistantMessage item={item} onOpenFile={onOpenFile} />;
+      return <AssistantMessage item={item} onOpenFile={onOpenFile} turnFeedback={turnFeedback} />;
     case 'reasoning':
       return <ReasoningBlock item={item} />;
     case 'tool_call':
@@ -191,7 +263,7 @@ export function MessageView({ item, onOpenFile, onReferenceFile, collapsiblePlan
           </>
         );
       }
-      return <ResultCard item={item} />;
+      return <ResultCard item={item} capabilityContext={capabilityContext} />;
     }
     case 'diff':
       return <DiffCard item={item} />;

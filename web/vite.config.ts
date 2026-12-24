@@ -40,7 +40,7 @@ export default defineConfig({
   test: {
     environment: 'jsdom',
     globals: true,
-    include: ['tests/m7/**/*.test.{ts,tsx}'],
+    include: ['tests/m7/**/*.test.{ts,tsx}', 'src/**/__tests__/**/*.test.{ts,tsx}'],
     setupFiles: ['./tests/m7/setup.ts'],
   },
 });

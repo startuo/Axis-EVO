@@ -7,64 +7,33 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion, useReducedMotion } from 'framer-motion';
 import {
-  Bot, Check, ChevronRight, CircleAlert, FileDiff, FilePenLine, FileText,
-  FolderOpen, Globe, LoaderCircle, Search, Sparkles, Terminal, Wrench,
-  type LucideIcon,
+  AlertTriangle, Check, ChevronRight, CircleAlert, FileDiff, LoaderCircle,
 } from 'lucide-react';
 import type { Item, ToolStatus } from '@axis/protocol';
 import { diffLines } from '../lib/diff';
 import { workspaceFileLink } from '../lib/filePreview';
-import { TurnError } from './TurnError';
-import { formatDuration, toolArgSummary, truncate } from '../lib/format';
+import { formatDuration, truncate } from '../lib/format';
 import { extractToolTargetPath, type ActivityEntry, type PairedToolEntry } from '../lib/transcript';
-
-interface ActionDescriptor {
-  verb: string;
-  target: string;
-  icon: LucideIcon;
-  category: 'read' | 'edit' | 'shell' | 'search' | 'other';
-}
-
-function describeTool(call: Item): ActionDescriptor {
-  const name = (call.tool ?? '').toLowerCase();
-  const path = extractToolTargetPath(call);
-
-  if (name === 'read_document' || name === 'read_file' || name === 'fs.read' || name === 'view_file' || name === 'cat') {
-    return { verb: '读取', target: path ?? toolArgSummary(call.args), icon: FileText, category: 'read' };
-  }
-  if (name === 'write_document' || name === 'write_file' || name === 'fs.write' || name === 'create_file') {
-    return { verb: '写入', target: path ?? toolArgSummary(call.args), icon: FilePenLine, category: 'edit' };
-  }
-  if (name === 'apply_patch' || name === 'edit_file' || name === 'patch' || call.toolKind === 'patch') {
-    return { verb: '编辑', target: path ?? toolArgSummary(call.args), icon: FileDiff, category: 'edit' };
-  }
-  if (name === 'list_files' || name === 'fs.list' || name === 'list_dir') {
-    return { verb: '浏览', target: path ?? '.', icon: FolderOpen, category: 'read' };
-  }
-  if (name.includes('search') || name.includes('grep') || name === 'glob' || call.toolKind === 'search') {
-    return { verb: '检索', target: toolArgSummary(call.args) || path || '', icon: Search, category: 'search' };
-  }
-  if (name === 'shell' || name === 'bash' || name === 'exec' || name === 'run_command' || call.toolKind === 'shell') {
-    return { verb: '运行', target: toolArgSummary(call.args), icon: Terminal, category: 'shell' };
-  }
-  if (name.includes('agent') || call.toolKind === 'subagent') {
-    const label = typeof call.args?.name === 'string' ? call.args.name : toolArgSummary(call.args);
-    return { verb: '子代理', target: label, icon: Bot, category: 'other' };
-  }
-  if (call.toolKind === 'web' || call.toolKind === 'browser') {
-    return { verb: '访问', target: toolArgSummary(call.args), icon: Globe, category: 'other' };
-  }
-  if (call.toolKind === 'skill') {
-    return { verb: '技能', target: toolArgSummary(call.args), icon: Sparkles, category: 'other' };
-  }
-  return { verb: call.tool ?? '工具', target: path ?? toolArgSummary(call.args), icon: Wrench, category: 'other' };
-}
+import {
+  CapabilityRequestCard,
+  resolveCapabilityRejection,
+  type CapabilityActionContext,
+} from './CapabilityRequestCard';
+import {
+  RichToolResultView,
+  describeToolAction,
+  parseCommandData,
+  parseWebFetchData,
+  parseWebSearchData,
+} from './toolviews';
+import { TurnError } from './TurnError';
 
 function summarizeGroup(entries: ActivityEntry[], isRunning: boolean): string {
   let reads = 0;
   let edits = 0;
   let shells = 0;
   let searches = 0;
+  let webs = 0;
   let others = 0;
 
   for (const entry of entries) {
@@ -72,11 +41,12 @@ function summarizeGroup(entries: ActivityEntry[], isRunning: boolean): string {
       edits += 1;
       continue;
     }
-    const cat = describeTool(entry.call).category;
+    const cat = describeToolAction(entry.call).category;
     if (cat === 'read') reads += 1;
     else if (cat === 'edit') edits += 1;
     else if (cat === 'shell') shells += 1;
     else if (cat === 'search') searches += 1;
+    else if (cat === 'web') webs += 1;
     else others += 1;
   }
 
@@ -84,6 +54,7 @@ function summarizeGroup(entries: ActivityEntry[], isRunning: boolean): string {
   if (reads > 0) parts.push(`读取 ${reads} 个文件`);
   if (edits > 0) parts.push(`编辑 ${edits} 处文件`);
   if (searches > 0) parts.push(`检索 ${searches} 次`);
+  if (webs > 0) parts.push(`联网访问 ${webs} 次`);
   if (shells > 0) parts.push(`运行 ${shells} 条命令`);
   if (others > 0) parts.push(`${others} 项操作`);
 
@@ -121,16 +92,36 @@ function CompactDiffPreview({ item }: { item: Item }) {
 
 type OpenFile = (path: string) => void;
 
-function CompactToolRow({ entry, onOpenFile }: { entry: PairedToolEntry; onOpenFile?: OpenFile }) {
+function hasRichToolView(call: Item, result?: Item): boolean {
+  const name = (call.tool ?? '').toLowerCase();
+  const isRejected = call.status === 'rejected' || result?.status === 'rejected';
+  const rawData = result?.data !== undefined ? result.data : call.data;
+  if (name === 'web_search') return !isRejected && parseWebSearchData(rawData) !== null;
+  if (name === 'web_fetch') return !isRejected && parseWebFetchData(rawData) !== null;
+  if (name === 'run_command') return parseCommandData(call, result) !== null;
+  return false;
+}
+
+function resolveEntryStatus(call: Item, result?: Item): ToolStatus {
+  return result?.status ?? call.status ?? (result?.error ? 'failed' : result ? 'success' : 'pending');
+}
+
+function CompactToolRow({ entry, onOpenFile, capabilityContext }: {
+  entry: PairedToolEntry;
+  onOpenFile?: OpenFile;
+  capabilityContext?: CapabilityActionContext;
+}) {
   const reduce = useReducedMotion();
   const { call, result, diff } = entry;
-  const status: ToolStatus = call.status ?? (result?.error ? 'failed' : result ? 'success' : 'pending');
+  const status: ToolStatus = resolveEntryStatus(call, result);
   const errorText = call.error ?? result?.error;
   const isRunning = status === 'running' || status === 'pending';
-  const [open, setOpen] = useState(status === 'failed');
+  const [open, setOpen] = useState(status === 'failed' || status === 'unknown');
 
-  const desc = useMemo(() => describeTool(call), [call]);
+  const desc = useMemo(() => describeToolAction(call), [call]);
   const payload = useMemo(() => formatResultPayload(call, result), [call, result]);
+  const richAvailable = useMemo(() => hasRichToolView(call, result), [call, result]);
+  const rejection = useMemo(() => resolveCapabilityRejection(call, result), [call, result]);
   const diffStats = useMemo(() => {
     if (!diff) return null;
     const lines = diffLines(diff.before ?? '', diff.after ?? '');
@@ -140,7 +131,7 @@ function CompactToolRow({ entry, onOpenFile }: { entry: PairedToolEntry; onOpenF
     };
   }, [diff]);
 
-  const hasDetail = Boolean(payload || diff || errorText);
+  const hasDetail = Boolean(richAvailable || payload || diff || errorText);
   const Icon = desc.icon;
   const path = onOpenFile && workspaceFileLink(extractToolTargetPath(call) ?? undefined);
 
@@ -156,7 +147,9 @@ function CompactToolRow({ entry, onOpenFile }: { entry: PairedToolEntry; onOpenF
         <span className="act-glyph" aria-hidden>
           {isRunning ? (
             <LoaderCircle size={13} className="spin act-glyph-run" />
-          ) : status === 'failed' ? (
+          ) : status === 'unknown' ? (
+            <AlertTriangle size={13} className="act-glyph-warn" />
+          ) : status === 'failed' || status === 'rejected' ? (
             <CircleAlert size={13} className="act-glyph-err" />
           ) : (
             <Icon size={13} />
@@ -170,7 +163,9 @@ function CompactToolRow({ entry, onOpenFile }: { entry: PairedToolEntry; onOpenF
             <span className="stat-del">−{diffStats.removed}</span>
           </span>
         )}
-        {call.exitCode !== undefined && call.exitCode !== 0 && (
+        {status === 'unknown' ? (
+          <span className="act-exit-unknown">UNKNOWN</span>
+        ) : call.exitCode !== undefined && call.exitCode !== 0 && (
           <span className="act-exit-err">exit {call.exitCode}</span>
         )}
         {call.durationMs !== undefined && (
@@ -184,6 +179,17 @@ function CompactToolRow({ entry, onOpenFile }: { entry: PairedToolEntry; onOpenF
         onClick={() => onOpenFile?.(path)}>{path}</button>}
       </div>
 
+      {rejection && (
+        <CapabilityRequestCard
+          rejection={rejection}
+          workspaceId={capabilityContext?.workspaceId}
+          running={capabilityContext?.running}
+          onNavigate={capabilityContext?.onNavigate}
+          onRetryLastUserTurn={capabilityContext?.onRetryLastUserTurn}
+          onNotify={capabilityContext?.onNotify}
+        />
+      )}
+
       <AnimatePresence initial={false}>
         {open && hasDetail && (
           <motion.div
@@ -194,13 +200,19 @@ function CompactToolRow({ entry, onOpenFile }: { entry: PairedToolEntry; onOpenF
             transition={{ duration: reduce ? 0 : 0.18, ease: [0.16, 1, 0.3, 1] }}
           >
             {diff && <CompactDiffPreview item={diff} />}
-            {payload && (
-              <pre className="act-pre">
-                {payload}
-                {(isRunning || call.streaming) && <span className="stream-cursor" aria-hidden />}
-              </pre>
+            {richAvailable ? (
+              <RichToolResultView call={call} result={result} />
+            ) : (
+              <>
+                {payload && (
+                  <pre className="act-pre">
+                    {payload}
+                    {(isRunning || call.streaming) && <span className="stream-cursor" aria-hidden />}
+                  </pre>
+                )}
+                {call.outputTruncated && <div className="tool-trunc">输出已截断</div>}
+              </>
             )}
-            {call.outputTruncated && <div className="tool-trunc">输出已截断</div>}
             {errorText && <TurnError error={errorText} />}
           </motion.div>
         )}
@@ -250,25 +262,45 @@ function CompactDiffRow({ item, onOpenFile }: { item: Item; onOpenFile?: OpenFil
   );
 }
 
-export function ToolActivityGroup({ entries, onOpenFile }: { entries: ActivityEntry[]; onOpenFile?: OpenFile }) {
+export function ToolActivityGroup({ entries, onOpenFile, capabilityContext }: {
+  entries: ActivityEntry[];
+  onOpenFile?: OpenFile;
+  capabilityContext?: CapabilityActionContext;
+}) {
   const reduce = useReducedMotion();
-  const isRunning = entries.some((e) => e.kind === 'tool' && (e.call.status === 'running' || e.call.status === 'pending'));
-  const hasError = entries.some((e) => e.kind === 'tool' && (e.call.status === 'failed' || Boolean(e.call.error) || Boolean(e.result?.error)));
+  const isRunning = entries.some((e) => {
+    if (e.kind !== 'tool') return false;
+    const status = resolveEntryStatus(e.call, e.result);
+    return status === 'running' || status === 'pending';
+  });
+  const hasFailure = entries.some((e) => {
+    if (e.kind !== 'tool') return false;
+    const status = resolveEntryStatus(e.call, e.result);
+    return (
+      status === 'failed'
+      || status === 'rejected'
+      || Boolean(e.call.error)
+      || Boolean(e.result?.error)
+      || Boolean(resolveCapabilityRejection(e.call, e.result))
+    );
+  });
+  const hasUnknown = entries.some((e) => e.kind === 'tool' && resolveEntryStatus(e.call, e.result) === 'unknown');
+  const hasAttention = hasFailure || hasUnknown;
 
   const userToggledRef = useRef(false);
-  const [expanded, setExpanded] = useState(() => isRunning || hasError);
+  const [expanded, setExpanded] = useState(() => isRunning || hasAttention);
 
   useEffect(() => {
     if (userToggledRef.current) return;
-    setExpanded(isRunning || hasError);
-  }, [isRunning, hasError]);
+    setExpanded(isRunning || hasAttention);
+  }, [isRunning, hasAttention]);
 
   // 单条操作直接以超紧凑单行呈现，避免套娃折叠
   if (entries.length === 1) {
     const only = entries[0]!;
     return (
       <div className="act-single">
-        {only.kind === 'tool' ? <CompactToolRow entry={only} onOpenFile={onOpenFile} />
+        {only.kind === 'tool' ? <CompactToolRow entry={only} onOpenFile={onOpenFile} capabilityContext={capabilityContext} />
           : <CompactDiffRow item={only.item} onOpenFile={onOpenFile} />}
       </div>
     );
@@ -277,7 +309,7 @@ export function ToolActivityGroup({ entries, onOpenFile }: { entries: ActivityEn
   const summary = summarizeGroup(entries, isRunning);
 
   return (
-    <div className={`act-group${isRunning ? ' running' : ''}${hasError ? ' has-error' : ''}`}>
+    <div className={`act-group${isRunning ? ' running' : ''}${hasFailure ? ' has-error' : hasUnknown ? ' has-warn' : ''}`}>
       <button
         type="button"
         className="act-group-toggle"
@@ -290,8 +322,10 @@ export function ToolActivityGroup({ entries, onOpenFile }: { entries: ActivityEn
         <span className="act-group-icon" aria-hidden>
           {isRunning ? (
             <LoaderCircle size={13} className="spin act-glyph-run" />
-          ) : hasError ? (
+          ) : hasFailure ? (
             <CircleAlert size={13} className="act-glyph-err" />
+          ) : hasUnknown ? (
+            <AlertTriangle size={13} className="act-glyph-warn" />
           ) : (
             <Check size={13} />
           )}
@@ -311,7 +345,7 @@ export function ToolActivityGroup({ entries, onOpenFile }: { entries: ActivityEn
           >
             {entries.map((entry) =>
               entry.kind === 'tool' ? (
-                <CompactToolRow key={entry.id} entry={entry} onOpenFile={onOpenFile} />
+                <CompactToolRow key={entry.id} entry={entry} onOpenFile={onOpenFile} capabilityContext={capabilityContext} />
               ) : (
                 <CompactDiffRow key={entry.id} item={entry.item} onOpenFile={onOpenFile} />
               ),

@@ -734,6 +734,9 @@ class ProviderStore:
         except (ApiError, KeyError, TypeError, ValueError):
             raise ApiError("PROVIDER_INTEGRITY", "The selected provider revision cannot be used.", 409) from None
 
+    def credential_envs(self):
+        return tuple(self._credential_map().values())
+
     def check_text(self, text, *, pending=None):
         """Reject known configured credentials and obvious secret-shaped input.
 

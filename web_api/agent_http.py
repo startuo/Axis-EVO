@@ -37,6 +37,8 @@ def mutate_update(service,updater,tail,body):
 
 
 def _read_fields(tail):
+    if tail == ['harness-signals']:
+        return {'days'}
     if len(tail) == 3 and tail[0] == 'conversations' and tail[2] == 'summary':
         return {'sinceSeq'}
     if len(tail) >= 3 and tail[0] == 'workspaces':
@@ -75,6 +77,10 @@ def read(service,tail,raw_query=''):
     params = {key: field[0] for key, field in values.items()}
     if tail==['state']:
         return service.state()
+    if tail == ['harness-signals']:
+        from .harness_signals import summarize_data_dir
+        days = query_integer(values, 'days', 7, 1, 90)
+        return summarize_data_dir(service.store.directory, since_days=days)
     if tail == ['instructions', 'global']:
         return service.instructions.read()
     if len(tail)==2 and tail[0]=='conversations':
@@ -197,7 +203,11 @@ def read(service,tail,raw_query=''):
                     return {'available':False, 'code':error.code}
                 raise
         if tail[2:]==['execution']:
-            return {'policy':service.execution.public_policy(wid),'environment':service.execution.runner.status()}
+            return {
+                'policy': service.execution.public_policy(wid),
+                'environment': service.execution.runner.status(),
+                'hostEnvironment': service.execution.host_runner.status(),
+            }
         if tail[2:]==['evolution']:
             return {'policy':service.evolution.get_policy(wid),'cycles':service.evolution.list_cycles(wid)}
     raise ApiError('ROUTE_NOT_FOUND','Agent 查询不存在。',404)
@@ -220,6 +230,8 @@ def mutate(service,tail,body):
         workspace=service.workspaces.get(wid)
         if len(tail) == 5 and tail[2] == 'turns' and tail[4] == 'dispatch-decision':
             return service.approvals.decide(service, wid, tail[3], body)
+        if len(tail) == 5 and tail[2] == 'turns' and tail[4] == 'command-decision':
+            return service.command_approvals.decide(service, wid, tail[3], body)
         if tail[2] == 'memory':
             if workspace.get('internalEvaluation'):
                 raise ApiError('AGENT_RECORD_MISSING','工程记录不存在。',404)
